@@ -20,12 +20,13 @@ Works with **Claude Code**, **Cursor**, **Codex**, **Gemini CLI**, **Antigravity
 See what your coding agents actually burned last week — and how many always-on tokens your rules, skills, and MCP servers tax every single turn:
 
 ```bash
-# Run directly from GitHub via uvx (zero install, strictly read-only):
-uvx --from git+https://github.com/Jeager070/agent-efficiency-skills.git ae audit
-uvx --from git+https://github.com/Jeager070/agent-efficiency-skills.git ae doctor
-```
+# Run directly from PyPI via uvx (zero install, strictly read-only):
+uvx agent-efficiency audit
+uvx agent-efficiency doctor
 
-> *(Once published to PyPI, the short form `uvx agent-efficiency audit` works directly too.)*
+# Or install/run directly from GitHub main:
+# uvx --from git+https://github.com/Jeager070/agent-efficiency-skills.git ae audit
+```
 
 ![ae audit visual session receipt and ae doctor context bloat analyzer](docs/assets/audit-doctor-card.svg)
 
@@ -35,9 +36,11 @@ uvx --from git+https://github.com/Jeager070/agent-efficiency-skills.git ae docto
 
 ### Option A — Install via `pipx` / `pip` + `ae init` (Recommended)
 ```bash
-pipx install git+https://github.com/Jeager070/agent-efficiency-skills.git
+pipx install agent-efficiency
 # Optional native tree-sitter AST upgrade for JS/TS/Go/Rust/Java:
-# pipx install "agent-efficiency[ast] @ git+https://github.com/Jeager070/agent-efficiency-skills.git"
+# pipx install "agent-efficiency[ast]"
+# Or install directly from GitHub main:
+# pipx install git+https://github.com/Jeager070/agent-efficiency-skills.git
 
 # Auto-detects Claude Code, Cursor, Codex, Gemini, OpenCode, Windsurf & Copilot:
 ae init                         # Skills (--profile ide) + ae CLI + 6-line rules + repo index
