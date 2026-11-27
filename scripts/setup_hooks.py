@@ -15,8 +15,10 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 ROOT = Path(__file__).resolve().parents[1]
 INDEX_SCRIPT = ROOT / "skills" / "local-context-index" / "scripts" / "context_index.py"
 STATE_SCRIPT = ROOT / "skills" / "adaptive-orchestration-handoff" / "scripts" / "agent_state.py"
+PRETOOL_SCRIPT = ROOT / "scripts" / "pretool_hook.py"
 MCP_SERVER = ROOT / "mcp" / "server.py"
 INSTALLED_MCP_DEFAULT = Path.home() / ".agent-efficiency" / "mcp" / "server.py"
+INSTALLED_PRETOOL_DEFAULT = Path.home() / ".agent-efficiency" / "hooks" / "pretool_hook.py"
 
 MARKER_START = "# >>> AgentEfficiency >>>"
 MARKER_END = "# <<< AgentEfficiency <<<"
@@ -126,76 +128,103 @@ def manage_git_hooks(repo: Path, *, remove: bool = False, dry_run: bool = False,
     return {"repo": str(repo), "hooks_dir": str(hooks_dir), "dry_run": dry_run, "actions": actions}
 
 
-def generate_runtime_hooks(client: str, repo: Path, *, skills_dir: Optional[Path] = None) -> Dict[str, Any]:
+def generate_runtime_hooks(
+    client: str,
+    repo: Path,
+    *,
+    skills_dir: Optional[Path] = None,
+    include_pretool: bool = True,
+    auto_wrap: bool = False,
+    pretool_script: Optional[Path] = None,
+) -> Dict[str, Any]:
     repo_r = repo.resolve()
     idx_script, st_script = _resolve_scripts(skills_dir)
+    pt_script = (
+        pretool_script.expanduser().resolve()
+        if pretool_script is not None
+        else (INSTALLED_PRETOOL_DEFAULT if INSTALLED_PRETOOL_DEFAULT.is_file() else PRETOOL_SCRIPT)
+    )
     py = shlex.quote(sys.executable)
+    pt_mode = "rewrite" if auto_wrap else "hint"
 
     if client == "claude":
         brief_cmd = f"{py} {shlex.quote(str(st_script))} brief {shlex.quote(str(repo_r))}"
         index_cmd = f"{py} {shlex.quote(str(idx_script))} index {shlex.quote(str(repo_r))} --hook-format claude"
         cp_cmd = f"{py} {shlex.quote(str(st_script))} checkpoint {shlex.quote(str(repo_r))} --hook-format claude"
+        pretool_cmd = f"{py} {shlex.quote(str(pt_script))} --client claude --mode {pt_mode} --repo {shlex.quote(str(repo_r))} --index-script {shlex.quote(str(idx_script))}"
+        hooks_map: Dict[str, List[Dict[str, Any]]] = {
+            "SessionStart": [{"hooks": [{"type": "command", "command": brief_cmd}]}],
+            "PostToolUse": [
+                {"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": index_cmd}]}
+            ],
+            "PreCompact": [{"hooks": [{"type": "command", "command": cp_cmd}]}],
+            "Stop": [{"hooks": [{"type": "command", "command": cp_cmd}]}],
+        }
+        if include_pretool:
+            hooks_map["PreToolUse"] = [
+                {"matcher": "Bash|Read", "hooks": [{"type": "command", "command": pretool_cmd}]}
+            ]
         return {
             "target_file": str(repo_r / ".claude" / "settings.local.json"),
-            "config": {
-                "hooks": {
-                    "SessionStart": [{"hooks": [{"type": "command", "command": brief_cmd}]}],
-                    "PostToolUse": [
-                        {"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": index_cmd}]}
-                    ],
-                    "PreCompact": [{"hooks": [{"type": "command", "command": cp_cmd}]}],
-                    "Stop": [{"hooks": [{"type": "command", "command": cp_cmd}]}],
-                }
-            },
+            "config": {"hooks": hooks_map},
         }
     # Official Gemini CLI hook schema (nested matcher + hooks[] + strict JSON stdout protocol!)
     brief_cmd = f"{py} {shlex.quote(str(st_script))} brief {shlex.quote(str(repo_r))} --format gemini-hook"
     index_cmd = f"{py} {shlex.quote(str(idx_script))} index {shlex.quote(str(repo_r))} --hook-format gemini"
     cp_cmd = f"{py} {shlex.quote(str(st_script))} checkpoint {shlex.quote(str(repo_r))} --hook-format gemini"
-    return {
-        "target_file": str(repo_r / ".gemini" / "settings.json"),
-        "config": {
-            "hooks": {
-                "SessionStart": [
-                    {
-                        "matcher": "startup",
-                        "hooks": [
-                            {"name": "agent-efficiency-brief", "type": "command", "command": brief_cmd, "timeout": 5000}
-                        ],
-                    }
-                ],
-                "AfterTool": [
-                    {
-                        "matcher": "write_file|replace",
-                        "hooks": [
-                            {"name": "agent-efficiency-reindex", "type": "command", "command": index_cmd, "timeout": 15000}
-                        ],
-                    }
-                ],
-                "PreCompress": [
-                    {
-                        "matcher": "*",
-                        "hooks": [
-                            {"name": "agent-efficiency-checkpoint", "type": "command", "command": cp_cmd, "timeout": 5000}
-                        ],
-                    }
-                ],
-                "AfterAgent": [
-                    {
-                        "matcher": "*",
-                        "hooks": [
-                            {"name": "agent-efficiency-checkpoint", "type": "command", "command": cp_cmd, "timeout": 5000}
-                        ],
-                    }
+    pretool_cmd = f"{py} {shlex.quote(str(pt_script))} --client gemini --mode {pt_mode} --repo {shlex.quote(str(repo_r))} --index-script {shlex.quote(str(idx_script))}"
+    g_hooks: Dict[str, List[Dict[str, Any]]] = {
+        "SessionStart": [
+            {
+                "matcher": "startup",
+                "hooks": [
+                    {"name": "agent-efficiency-brief", "type": "command", "command": brief_cmd, "timeout": 5000}
                 ],
             }
-        },
+        ],
+        "AfterTool": [
+            {
+                "matcher": "write_file|replace",
+                "hooks": [
+                    {"name": "agent-efficiency-reindex", "type": "command", "command": index_cmd, "timeout": 15000}
+                ],
+            }
+        ],
+        "PreCompress": [
+            {
+                "matcher": "*",
+                "hooks": [
+                    {"name": "agent-efficiency-checkpoint", "type": "command", "command": cp_cmd, "timeout": 5000}
+                ],
+            }
+        ],
+        "AfterAgent": [
+            {
+                "matcher": "*",
+                "hooks": [
+                    {"name": "agent-efficiency-checkpoint", "type": "command", "command": cp_cmd, "timeout": 5000}
+                ],
+            }
+        ],
+    }
+    if include_pretool:
+        g_hooks["BeforeTool"] = [
+            {
+                "matcher": "run_shell_command|read_file",
+                "hooks": [
+                    {"name": "agent-efficiency-pretool", "type": "command", "command": pretool_cmd, "timeout": 5000}
+                ],
+            }
+        ]
+    return {
+        "target_file": str(repo_r / ".gemini" / "settings.json"),
+        "config": {"hooks": g_hooks},
     }
 
 
 def _is_ae_hook_group(entry: Any) -> bool:
     raw = json.dumps(entry, sort_keys=True)
-    return "agent-efficiency-" in raw or "agent_state.py" in raw or "context_index.py" in raw
+    return "agent-efficiency-" in raw or "agent_state.py" in raw or "context_index.py" in raw or "pretool_hook.py" in raw
 
 
 def merge_runtime_hooks(existing: Dict[str, Any], new_hooks: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Any]:
@@ -214,16 +243,24 @@ def merge_runtime_hooks(existing: Dict[str, Any], new_hooks: Dict[str, List[Dict
     return merged
 
 
-def generate_mcp_config(client: str = "generic", *, server_path: Optional[Path] = None, skills_dir: Optional[Path] = None) -> Dict[str, Any]:
+def generate_mcp_config(
+    client: str = "generic",
+    *,
+    server_path: Optional[Path] = None,
+    skills_dir: Optional[Path] = None,
+    profile: str = "core",
+) -> Dict[str, Any]:
     srv = server_path.expanduser().resolve() if server_path else (INSTALLED_MCP_DEFAULT if INSTALLED_MCP_DEFAULT.is_file() else MCP_SERVER)
+    args = [str(srv), "--profile", profile]
     entry: Dict[str, Any] = {
         "command": sys.executable,
-        "args": [str(srv)],
+        "args": args,
     }
     if skills_dir is not None:
         entry["env"] = {"AGENT_EFFICIENCY_SKILLS_DIR": str(skills_dir.expanduser().resolve())}
     return {
         "client": client,
+        "profile": profile,
         "mcpServers": {
             "agent-efficiency": entry,
         },
@@ -240,14 +277,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_g.add_argument("--dry-run", action="store_true")
     p_g.add_argument("--skills-dir", type=Path, default=None, help="Use scripts from an installed skills directory")
 
-    p_r = sub.add_parser("runtime", help="Generate/merge SessionStart + PostToolUse/AfterTool hook config for Claude Code or Gemini CLI")
+    p_r = sub.add_parser("runtime", help="Generate/merge PreToolUse/BeforeTool + SessionStart + PostToolUse/AfterTool + PreCompact/Stop hooks")
     p_r.add_argument("repo", type=Path)
     p_r.add_argument("--client", choices=["claude", "gemini"], default="claude")
     p_r.add_argument("--skills-dir", type=Path, default=None, help="Use scripts from an installed skills directory")
+    p_r.add_argument("--no-pretool", action="store_true", help="Disable PreToolUse/BeforeTool hint & repeat-read nudge hook")
+    p_r.add_argument("--auto-wrap", action="store_true", help="Opt-in: allow PreToolUse hook to transparently rewrite simple pipe-free test/build commands via `ae run`")
     p_r.add_argument("--write", action="store_true", help="Non-destructively merge into the target settings JSON file")
 
-    p_m = sub.add_parser("mcp-config", help="Print ready-to-paste MCP server JSON config")
-    p_m.add_argument("--client", choices=["generic", "claude", "cursor", "antigravity"], default="generic")
+    p_m = sub.add_parser("mcp-config", help="Print ready-to-paste MCP server JSON config (defaults to lean 7-tool `core` profile)")
+    p_m.add_argument("--client", choices=["generic", "claude", "cursor", "gemini", "codex", "antigravity"], default="generic")
+    p_m.add_argument("--profile", choices=["core", "ide", "full"], default="core", help="Tool profile: core (7 tools, ~87%% smaller schema), ide (14 tools), or full (39 tools)")
     p_m.add_argument("--server-path", type=Path, default=None)
     p_m.add_argument("--skills-dir", type=Path, default=None)
 
@@ -258,7 +298,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if args.cmd == "runtime":
-        res = generate_runtime_hooks(args.client, args.repo, skills_dir=args.skills_dir)
+        res = generate_runtime_hooks(args.client, args.repo, skills_dir=args.skills_dir, include_pretool=not args.no_pretool, auto_wrap=args.auto_wrap)
         if args.write:
             target = Path(res["target_file"])
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -270,7 +310,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if args.cmd == "mcp-config":
-        print(json.dumps(generate_mcp_config(args.client, server_path=args.server_path, skills_dir=args.skills_dir), indent=2))
+        print(json.dumps(generate_mcp_config(args.client, server_path=args.server_path, skills_dir=args.skills_dir, profile=args.profile), indent=2))
         return 0
 
     return 0

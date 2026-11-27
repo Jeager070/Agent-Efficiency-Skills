@@ -28,18 +28,29 @@ _DISCOVERY_SPECS: Dict[str, List[Tuple[Path, str]]] = {
     "claude": [(_HOME / ".claude" / "projects", "*/*.jsonl")],
     "codex": [(_HOME / ".codex" / "sessions", "**/*.jsonl")],
     "gemini": [(_HOME / ".gemini" / "tmp", "**/chats/*.json")],
+    "cursor": [(_HOME / ".cursor" / "projects", "*/agent-transcripts/*.jsonl")],
+    "opencode": [(_HOME / ".local" / "share" / "opencode" / "storage", "**/*.json")],
+    "cline": [
+        (_HOME / "Library" / "Application Support" / "Code" / "User" / "globalStorage" / "saoudrizwan.claude-dev" / "tasks", "*/api_conversation_history.json"),
+        (_HOME / ".config" / "Code" / "User" / "globalStorage" / "saoudrizwan.claude-dev" / "tasks", "*/api_conversation_history.json"),
+    ],
 }
 
 _FILE_PATH_RE = re.compile(r"(?:/[^\s\"'`<>|]+?\.(?:py|ts|tsx|js|jsx|mjs|cjs|go|rs|java|kt|rb|md|json|yaml|yml|toml|sql|sh|c|cpp|h|swift|vue|svelte))")
 
 # (substring_pattern, label, input_$/1M, output_$/1M, cache_read_mult, cache_write_mult)
 _MODEL_PRICING: List[Tuple[str, str, float, float, float, float]] = [
+    ("opus-4", "claude-opus-4", 15.0, 75.0, 0.10, 1.25),
     ("opus", "claude-opus", 15.0, 75.0, 0.10, 1.25),
+    ("sonnet-4", "claude-sonnet-4", 3.0, 15.0, 0.10, 1.25),
     ("sonnet", "claude-sonnet", 3.0, 15.0, 0.10, 1.25),
+    ("haiku-4", "claude-haiku-4", 1.0, 5.0, 0.10, 1.25),
     ("haiku", "claude-haiku", 1.0, 5.0, 0.10, 1.25),
     ("flash-lite", "gemini-flash-lite", 0.10, 0.40, 0.25, 1.0),
     ("flash_lite", "gemini-flash-lite", 0.10, 0.40, 0.25, 1.0),
     ("flash", "gemini-flash", 0.30, 2.50, 0.25, 1.0),
+    ("gemini-4", "gemini-4", 1.25, 10.0, 0.25, 1.0),
+    ("gemini-3", "gemini-3", 1.25, 10.0, 0.25, 1.0),
     ("gemini", "gemini-pro", 1.25, 10.0, 0.25, 1.0),
     ("gpt-5-mini", "gpt-5-mini", 0.40, 1.60, 0.50, 1.0),
     ("gpt-4o-mini", "gpt-4o-mini", 0.15, 0.60, 0.50, 1.0),
@@ -53,15 +64,47 @@ _SOURCE_DEFAULT_PRICING: Dict[str, Tuple[str, float, float, float, float]] = {
     "gemini": ("gemini-pro (est)", 1.25, 10.0, 0.25, 1.0),
     "claude": ("claude-sonnet (est)", 3.0, 15.0, 0.10, 1.25),
     "codex": ("gpt-5 (est)", 2.0, 8.0, 0.50, 1.0),
+    "cursor": ("claude-sonnet (est)", 3.0, 15.0, 0.10, 1.25),
+    "opencode": ("claude-sonnet (est)", 3.0, 15.0, 0.10, 1.25),
+    "cline": ("claude-sonnet (est)", 3.0, 15.0, 0.10, 1.25),
 }
+
+_USER_PRICING_CACHE: Optional[List[Tuple[str, str, float, float, float, float]]] = None
+
+
+def _load_user_pricing() -> List[Tuple[str, str, float, float, float, float]]:
+    global _USER_PRICING_CACHE
+    if _USER_PRICING_CACHE is not None:
+        return _USER_PRICING_CACHE
+    out: List[Tuple[str, str, float, float, float, float]] = []
+    cfg = Path.home() / ".agent-efficiency" / "pricing.json"
+    if cfg.is_file():
+        try:
+            raw = json.loads(cfg.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for needle, vals in raw.items():
+                    if isinstance(vals, dict):
+                        out.append((
+                            str(needle).lower(),
+                            str(vals.get("label", needle)),
+                            float(vals.get("input", 3.0)),
+                            float(vals.get("output", 15.0)),
+                            float(vals.get("cache_read_mult", 0.10)),
+                            float(vals.get("cache_write_mult", 1.25)),
+                        ))
+        except Exception:
+            pass
+    _USER_PRICING_CACHE = out
+    return out
 
 
 def _resolve_pricing(model_name: str, source: str) -> Tuple[str, float, float, float, float]:
     ml = (model_name or "").lower()
     if ml:
-        for needle, label, inp, outp, rmult, wmult in _MODEL_PRICING:
-            if needle in ml:
-                return model_name, inp, outp, rmult, wmult
+        for table in (_load_user_pricing(), _MODEL_PRICING):
+            for needle, label, inp, outp, rmult, wmult in table:
+                if needle in ml:
+                    return model_name, inp, outp, rmult, wmult
     return _SOURCE_DEFAULT_PRICING.get(source, ("balanced-default (est)", 2.5, 10.0, 0.20, 1.10))
 
 
@@ -608,16 +651,138 @@ def format_compact_audit(report: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _fmt_tok(n: float) -> str:
+    v = int(round(n))
+    if v >= 1_000_000:
+        return f"{v / 1_000_000:.2f}M"
+    if v >= 1_000:
+        return f"{v / 1_000:.1f}k"
+    return str(v)
+
+
+def _bar(fraction: float, width: int = 16) -> str:
+    f = max(0.0, min(1.0, fraction))
+    k = int(round(f * width))
+    return "█" * k + "░" * (width - k)
+
+
+def format_card_audit(report: Dict[str, Any]) -> str:
+    """Render a visual, shareable terminal receipt of IDE token waste, USD cost, and before/after trends."""
+    if report["sessions_analyzed"] == 0:
+        return (
+            "┌──────────────────────────────────────────────────────────────┐\n"
+            "│  AgentEfficiency Session Audit                               │\n"
+            "├──────────────────────────────────────────────────────────────┤\n"
+            f"│  No local transcripts found for source='{report['source']}'.            │\n"
+            "│  Supports: Claude Code, Antigravity, Codex, Gemini, Cursor,  │\n"
+            "│            OpenCode, Cline (or pass `--path <logfile>`).     │\n"
+            "└──────────────────────────────────────────────────────────────┘"
+        )
+    t = report["totals"]
+    n = int(report["sessions_analyzed"])
+    sessions = report.get("sessions") or []
+    tot_shell = sum(int(s.get("shell_tokens_est", 0)) for s in sessions)
+    tot_reads = sum(int(s.get("read_tokens_est", 0)) for s in sessions)
+    rep_waste = int(t["repeat_read_waste_tokens_est"])
+    sources_seen = sorted({str(s.get("source", report["source"])) for s in sessions})
+    src_lbl = ",".join(sources_seen)[:24]
+
+    cost_s = f"${t['est_cost_usd']:.2f}" if t["est_cost_usd"] >= 0.01 else f"${t['est_cost_usd']:.4f}"
+    sav_s = f"${t['est_cache_savings_usd']:.2f}" if t["est_cache_savings_usd"] >= 0.01 else f"${t['est_cache_savings_usd']:.4f}"
+    hit = t.get("overall_cache_hit_rate_pct")
+
+    lines = [
+        "┌──────────────────────────────────────────────────────────────┐",
+        f"│  AgentEfficiency Session Audit · {n} session(s) ({src_lbl:<14})│",
+        "├──────────────────────────────────────────────────────────────┤",
+        f"│  Est. Cost    : {cost_s:<10}  (cache saved ~{sav_s:<10})       │",
+    ]
+    if t["api_input_tokens"] > 0:
+        hit_str = f"{hit:.1f}%" if hit is not None else "n/a"
+        hit_bar = _bar((hit or 0.0) / 100.0, width=14)
+        row = f"  Cache Hit    : {hit_bar} {hit_str:>6}  (in {_fmt_tok(t['api_input_tokens'])}, out {_fmt_tok(t['api_output_tokens'])})"
+        lines.append(f"│{row:<62}│")
+    else:
+        row = f"  Transcript   : ~{_fmt_tok(t['estimated_transcript_tokens'])} tok across {n} session(s)"
+        lines.append(f"│{row:<62}│")
+
+    lines.append("├──────────────────────────────────────────────────────────────┤")
+    peak_w = max(1, tot_shell, tot_reads, rep_waste)
+    for lbl, val in (
+        ("File Reads  ", tot_reads),
+        ("Shell/Tests ", tot_shell),
+        ("Repeat Waste", rep_waste),
+    ):
+        row = f"  {lbl} {_bar(val / peak_w, width=18)} ~{_fmt_tok(val):>7} tok"
+        lines.append(f"│{row:<62}│")
+
+    if report.get("top_repeated_reads"):
+        lines.append("├──────────────────────────────────────────────────────────────┤")
+        lines.append("│  Top Repeated File Reads:                                    │")
+        for rr in report["top_repeated_reads"][:3]:
+            fname = Path(rr["path"]).name[:28]
+            w_s = f"~{_fmt_tok(rr['wasted_tokens_est'])} waste" if rr["wasted_tokens_est"] > 0 else f"{rr['full_reads']} full"
+            row = f"    • {fname:<28} {rr['reads']:>2}x  ({w_s})"
+            lines.append(f"│{row:<62}│")
+
+    tr = report.get("trend")
+    if tr:
+        m = tr["metrics"]
+        lines.append("├──────────────────────────────────────────────────────────────┤")
+        hdr = f"  Trend (older {tr['older_sessions']} vs newer {tr['newer_sessions']} sessions):"
+        lines.append(f"│{hdr:<62}│")
+        for key, lbl, unit in (
+            ("avg_shell_tokens", "Shell logs ", "tok"),
+            ("avg_repeat_read_waste_tokens", "Repeat waste", "tok"),
+            ("avg_est_cost_usd", "Cost/sess  ", "USD"),
+        ):
+            d = m[key]
+            if d["before"] == 0 and d["after"] == 0:
+                continue
+            dp = d.get("delta_pct")
+            arrow = "↓" if (dp is not None and dp < 0) else ("↑" if (dp is not None and dp > 0) else "→")
+            dp_s = f"{arrow} {dp:+.1f}%" if dp is not None else ""
+            if unit == "USD":
+                row = f"    {lbl:<12} ${d['before']:.3f} -> ${d['after']:.3f}  {dp_s}"
+            else:
+                row = f"    {lbl:<12} {_fmt_tok(d['before']):>6} -> {_fmt_tok(d['after']):<6}  {dp_s}"
+            lines.append(f"│{row:<62}│")
+        ch = m["avg_cache_hit_rate_pct"]
+        if ch["before"] is not None and ch["after"] is not None:
+            arrow = "↑" if (ch["delta_pp"] or 0) > 0 else "↓"
+            row = f"    Cache hit    {ch['before']:.1f}% -> {ch['after']:.1f}%  {arrow} {ch['delta_pp']:+.1f} pp"
+            lines.append(f"│{row:<62}│")
+
+    lines.append("├──────────────────────────────────────────────────────────────┤")
+    lines.append("│  Next step: run `ae init` (auto-wrap tests) & `ae doctor`    │")
+    lines.append("└──────────────────────────────────────────────────────────────┘")
+    if report.get("recommendations"):
+        lines.append("")
+        lines.append("Optimization Opportunities:")
+        for r in report["recommendations"][:4]:
+            lines.append(f"  - {r}")
+    return "\n".join(lines)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Analyze local IDE agent transcripts for token waste, repeat reads, USD cost & trends.")
-    ap.add_argument("--source", choices=["auto", "antigravity", "claude", "codex", "gemini", "path"], default="auto")
+    ap.add_argument(
+        "--source",
+        choices=["auto", "antigravity", "claude", "codex", "gemini", "cursor", "opencode", "cline", "path"],
+        default="auto",
+    )
     ap.add_argument("--path", type=Path, default=None, help="Explicit transcript file or directory")
     ap.add_argument("--limit", type=int, default=6, help="Number of recent sessions to analyze (default 6 for trend split)")
     ap.add_argument("--compare-window", type=int, default=None, help="Compare newest N vs prior N sessions for trend")
-    ap.add_argument("--format", choices=["compact", "json"], default="compact")
+    ap.add_argument("--format", choices=["compact", "card", "json"], default="compact")
     args = ap.parse_args(argv)
     rep = audit_sessions(source=args.source, explicit_path=args.path, limit=args.limit, compare_window=args.compare_window)
-    print(format_compact_audit(rep) if args.format == "compact" else json.dumps(rep, indent=2, ensure_ascii=False))
+    if args.format == "json":
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
+    elif args.format == "card":
+        print(format_card_audit(rep))
+    else:
+        print(format_compact_audit(rep))
     return 0
 
 

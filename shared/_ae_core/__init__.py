@@ -29,6 +29,14 @@ from _ae_core.security import (
     redact_secrets_with_flag,
     sanitize_inline,
 )
+from _ae_core.savings import (
+    DEFAULT_RATE_PER_1M_USD,
+    default_savings_path,
+    format_savings_card,
+    format_statusline,
+    record_saving,
+    summarize_savings,
+)
 from _ae_core.usage import (
     ALIAS_TO_TIER,
     DEFAULT_TIER_PRICES,
@@ -41,6 +49,7 @@ from _ae_core.usage import (
 
 __all__ = [
     "ALIAS_TO_TIER",
+    "DEFAULT_RATE_PER_1M_USD",
     "DEFAULT_TIER_PRICES",
     "HARD_SECRET_PATH_RE",
     "PROVIDER_DEFAULTS",
@@ -52,11 +61,14 @@ __all__ = [
     "atomic_write_text",
     "canonicalize_text",
     "compute_prefix_id",
+    "default_savings_path",
     "detect_provider",
     "ensure_git_info_exclude",
     "estimate_tokens",
     "file_lock",
     "find_secret_leak_lines",
+    "format_savings_card",
+    "format_statusline",
     "frame_untrusted_data",
     "git_cmd",
     "has_secret_leak",
@@ -65,10 +77,12 @@ __all__ = [
     "min_cache_tokens_for_model",
     "normalize_rel_path",
     "parse_provider_usage",
+    "record_saving",
     "redact_secrets",
     "redact_secrets_with_flag",
     "sanitize_inline",
     "sha256_text",
     "sources_fresh",
+    "summarize_savings",
     "usage_to_dict",
 ]

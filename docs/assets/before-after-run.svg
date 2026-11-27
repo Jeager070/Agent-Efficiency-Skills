@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="404" viewBox="0 0 960 404" role="img" aria-label="Before and after comparison of pytest output vs ae run">
+  <rect width="960" height="404" rx="14" fill="#0d1117"/>
+
+  <!-- Left Panel: Without ae -->
+  <rect x="16" y="16" width="456" height="372" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <circle cx="36" cy="36" r="5" fill="#ff5f56"/>
+  <circle cx="52" cy="36" r="5" fill="#ffbd2e"/>
+  <circle cx="68" cy="36" r="5" fill="#27c93f"/>
+  <text x="86" y="40" fill="#e6edf3" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600">Without ae (raw shell + full file read)</text>
+  <rect x="358" y="24" width="102" height="22" rx="11" fill="#3c1618" stroke="#ff7b72" stroke-width="0.8"/>
+  <text x="409" y="39" text-anchor="middle" fill="#ff7b72" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">~3,395 tok</text>
+  <line x1="16" y1="56" x2="472" y2="56" stroke="#30363d" stroke-width="1"/>
+  <text x="28" y="82" fill="#58a6ff" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">$ pytest -v</text>
+  <text x="28" y="101" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">tests/test_auth.py::test_login_001 PASSED  [  1%]</text>
+  <text x="28" y="120" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">tests/test_auth.py::test_login_002 PASSED  [  2%]</text>
+  <text x="28" y="139" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">tests/test_auth.py::test_login_003 PASSED  [  3%]</text>
+  <text x="28" y="158" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">... [176 more PASSED lines + fixture teardown] ...</text>
+  <text x="28" y="177" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">DEBUG: teardown pool connection #28</text>
+  <text x="28" y="196" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">DEBUG: teardown pool connection #29</text>
+  <text x="28" y="215" fill="#ff7b72" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">FAILED tests/test_auth.py::test_replay_revokes</text>
+  <text x="28" y="234" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">  /usr/lib/python3.11/unittest/case.py:59</text>
+  <text x="28" y="253" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">  /app/.venv/lib/site-packages/pytest/runner.py:114</text>
+  <text x="28" y="272" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">  File &quot;src/auth/refresh.py&quot;, line 74, in rotate</text>
+  <text x="28" y="291" fill="#ff7b72" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">AssertionError: expected family_revoked=True</text>
+  <text x="28" y="310" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve"></text>
+  <text x="28" y="329" fill="#d29922" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">-&gt; Agent reads full refresh.py (420 lines)</text>
+  <text x="28" y="348" fill="#d29922" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">-&gt; 3,395 tokens stay in context every next turn</text>
+
+  <!-- Right Panel: With ae -->
+  <rect x="488" y="16" width="456" height="372" rx="10" fill="#161b22" stroke="#3fb950" stroke-width="1.2"/>
+  <circle cx="508" cy="36" r="5" fill="#ff5f56"/>
+  <circle cx="524" cy="36" r="5" fill="#ffbd2e"/>
+  <circle cx="540" cy="36" r="5" fill="#27c93f"/>
+  <text x="558" y="40" fill="#e6edf3" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600">With ae run (compressed + crash sliced)</text>
+  <rect x="802" y="24" width="130" height="22" rx="11" fill="#132f1e" stroke="#3fb950" stroke-width="0.8"/>
+  <text x="867" y="39" text-anchor="middle" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">~210 tok (-94%)</text>
+  <line x1="488" y1="56" x2="944" y2="56" stroke="#30363d" stroke-width="1"/>
+  <text x="500" y="82" fill="#58a6ff" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">$ ae run -- pytest -v</text>
+  <text x="500" y="101" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">$ pytest -v -&gt; exit 1 (240ms, ~3,395 -&gt; ~210 tok, -94%)</text>
+  <text x="500" y="120" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">[compressed 214 lines | full_log=.agent-state/logs/...]</text>
+  <text x="500" y="139" fill="#ff7b72" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">FAILED tests/test_auth.py::test_replay_revokes</text>
+  <text x="500" y="158" fill="#ff7b72" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">AssertionError: expected family_revoked=True</text>
+  <text x="500" y="177" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">--- summary ---  1 failed, 180 passed in 1.18s</text>
+  <text x="500" y="196" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve"></text>
+  <text x="500" y="215" fill="#bc8cff" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve"># Trace Code Slices (1/1 frame, budget 210 tok)</text>
+  <text x="500" y="234" fill="#58a6ff" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">## src/auth/refresh.py:74 :: rotate_refresh_token</text>
+  <text x="500" y="253" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">  71: if rec[&#x27;used&#x27;]:</text>
+  <text x="500" y="272" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">  72:     self.store.revoke_family(rec[&#x27;family_id&#x27;])</text>
+  <text x="500" y="291" fill="#ff7b72" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">&gt;&gt;&gt; 74:     raise PermissionError(&#x27;replay detected&#x27;)</text>
+  <text x="500" y="310" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve"></text>
+  <text x="500" y="329" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">-&gt; Root-cause line already sliced in 1 tool call</text>
+  <text x="500" y="348" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">-&gt; Saved ~3,185 tok (~94%) across every follow-up turn</text>
+</svg>

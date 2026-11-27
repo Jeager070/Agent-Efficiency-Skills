@@ -2,6 +2,10 @@
 """`ae` — Short global CLI wrapper for AgentEfficiency Skills.
 
 Defaults `<repo>` to the current working directory (override with `-C <dir>` / `--repo <dir>`):
+  ae init [--hooks] [--auto-wrap] [--mcp]
+  ae audit [--limit 10] [--format card|compact|json]
+  ae doctor [--repo-only] [--format card|compact|json]
+  ae savings [--days 7] [--statusline]
   ae index [--force]
   ae search "<query>"
   ae slice a.py:foo b.py:10-40 --max-tokens 1200
@@ -11,16 +15,17 @@ Defaults `<repo>` to the current working directory (override with `-C <dir>` / `
   ae run -- pytest -q
   ae checkpoint [--note "..."]
   ae brief
-  ae audit [--limit 10]
 """
 from __future__ import annotations
 
+import argparse
+import json
 import os
 import sys
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
-AE_VERSION = "1.3.0"
+AE_VERSION = "1.4.0"
 _BAKED_SKILLS_DIR = ""
 
 
@@ -31,53 +36,78 @@ def _resolve_skills_dir() -> Path:
         candidates.append(Path(env_dir).expanduser())
     if _BAKED_SKILLS_DIR:
         candidates.append(Path(_BAKED_SKILLS_DIR).expanduser())
+    here = Path(__file__).resolve()
     home = Path.home()
+    parent_root = here.parents[1] if len(here.parents) > 1 else here.parent
     candidates.extend([
+        parent_root / "skills",
+        parent_root / "agent_efficiency" / "_bundle" / "skills",
         home / ".gemini" / "config" / "skills",
         home / ".claude" / "skills",
         home / ".codex" / "skills",
+        home / ".cursor" / "skills",
+        home / ".config" / "opencode" / "skills",
+        home / ".codeium" / "windsurf" / "skills",
         home / ".agents" / "skills",
-        Path(__file__).resolve().parents[1] / "skills",
     ])
     for cand in candidates:
         if (cand / "local-context-index" / "scripts" / "context_index.py").is_file():
             return cand
     raise SystemExit(
-        "AgentEfficiency skills not found. Install via `python3 scripts/install.py --runtime gemini --force --install-cli` "
+        "AgentEfficiency skills not found. Install via `python3 scripts/install.py --runtime claude --profile ide --install-cli --install-rules --force` "
         "or set AGENT_EFFICIENCY_SKILLS_DIR."
     )
+
+
+def _resolve_scripts_dir() -> Optional[Path]:
+    here = Path(__file__).resolve()
+    parent_root = here.parents[1] if len(here.parents) > 1 else here.parent
+    for cand in (
+        here.parent,
+        parent_root / "scripts",
+        parent_root / "agent_efficiency" / "_bundle" / "scripts",
+        Path.home() / ".agent-efficiency" / "hooks",
+    ):
+        if (cand / "pretool_hook.py").is_file() or (cand / "ae_init.py").is_file():
+            return cand
+    return None
 
 
 def _usage() -> str:
     return (
         f"ae {AE_VERSION} — AgentEfficiency CLI (defaults <repo> to cwd; override with `-C <dir>`)\n\n"
-        "Context Index:\n"
-        "  ae index [--force]                     Incrementally index repo & update PROJECT_MAP.md\n"
-        "  ae status [--check-stale]              Index stats & staleness check\n"
-        "  ae map [--max-tokens N]                Print compact PROJECT_MAP.md\n"
-        "  ae search <query> [flags]              FTS5 + identifier-split search (compact default)\n"
-        "  ae symbols [pattern] [flags]           List/search extracted symbols\n"
-        "  ae outline <path>                      File outline without implementation bodies\n"
-        "  ae slice <target...> [--max-tokens N]  Slice 1+ targets (`a.py:foo b.py:10-40`)\n"
-        "  ae deps <path> [--depth 2]             Import blast radius (compact default)\n"
-        "  ae callgraph <symbol> [--depth 2]      Symbol-level callers/callees\n"
-        "  ae refs <target>                       Find importers and references\n"
-        "  ae changed [--base HEAD]               Git-changed files + symbols\n"
-        "  ae pack <query> [--budget-tokens N]    Token-budgeted context bundle\n"
-        "  ae diff-pack [--base HEAD]             Token-budgeted diff + symbols + callers\n"
-        "  ae trace-pack [--file log | --text ..] Stacktrace -> in-repo failing function slices\n"
-        "  ae tests-for [paths...] [--format cmd] Find minimal affected test files\n"
-        "  ae run [flags] -- <cmd...>             Run cmd, compress log & auto-slice stacktrace\n"
-        "\nState, Handoff & Telemetry:\n"
-        "  ae brief [--max-tokens 1200]           1-call resume brief with drift check\n"
-        "  ae session-start                       Brief + index readiness in 1 read-only call\n"
-        "  ae checkpoint [--note '...']           Zero-friction auto-checkpoint\n"
-        "  ae handoff --summary '...' --next '..' Prepare zero-reexploration HANDOFF.md\n"
-        "  ae state <subcmd...>                   Pass through to agent_state.py\n"
-        "  ae audit [--limit 6 --source auto]     Audit local IDE transcripts (waste, $, trend)\n"
-        "\nRouting & Cache:\n"
-        "  ae route <subcmd...>                   Pass through to route_task.py\n"
-        "  ae cache <subcmd...>                   Pass through to prompt_cache.py\n"
+        "Onboarding, Diagnostics & Telemetry:\n"
+        "  ae init [--hooks] [--auto-wrap] [--mcp] 1-command IDE setup (auto-detects clients)\n"
+        "  ae audit [--limit 6 --format card]      Visual IDE transcript audit (waste, $, trend)\n"
+        "  ae doctor [--repo-only --format card]   Audit always-on context bloat, MCP tax & secrets\n"
+        "  ae savings [--days 7] [--statusline]    Show recorded token & USD savings receipt\n"
+        "  ae rules-snippet                        Print 6-line workflow rules snippet\n"
+        "\nContext Index:\n"
+        "  ae index [--force]                      Incrementally index repo & update PROJECT_MAP.md\n"
+        "  ae status [--check-stale]               Index stats & staleness check\n"
+        "  ae map [--max-tokens N]                 Print compact PROJECT_MAP.md\n"
+        "  ae search <query> [flags]               FTS5 + identifier-split search (compact default)\n"
+        "  ae symbols [pattern] [flags]            List/search extracted symbols\n"
+        "  ae outline <path>                       File outline without implementation bodies\n"
+        "  ae slice <target...> [--max-tokens N]   Slice 1+ targets (`a.py:foo b.py:10-40`)\n"
+        "  ae deps <path> [--depth 2]              Import blast radius (compact default)\n"
+        "  ae callgraph <symbol> [--depth 2]       Symbol-level callers/callees\n"
+        "  ae refs <target>                        Find importers and references\n"
+        "  ae changed [--base HEAD]                Git-changed files + symbols\n"
+        "  ae pack <query> [--budget-tokens N]     Token-budgeted context bundle\n"
+        "  ae diff-pack [--base HEAD]              Token-budgeted diff + symbols + callers\n"
+        "  ae trace-pack [--file log | --text ..]  Stacktrace -> in-repo failing function slices\n"
+        "  ae tests-for [paths...] [--format cmd]  Find minimal affected test files\n"
+        "  ae run [flags] -- <cmd...>              Run cmd, compress log & auto-slice stacktrace\n"
+        "\nState, Handoff, Routing & Cache:\n"
+        "  ae brief [--max-tokens 1200]            1-call resume brief with drift check\n"
+        "  ae session-start                        Brief + index readiness in 1 read-only call\n"
+        "  ae checkpoint [--note '...']            Zero-friction auto-checkpoint\n"
+        "  ae handoff --summary '...' --next '..'  Prepare zero-reexploration HANDOFF.md\n"
+        "  ae state <subcmd...>                    Pass through to agent_state.py\n"
+        "  ae route <subcmd...>                    Pass through to route_task.py\n"
+        "  ae cache <subcmd...>                    Pass through to prompt_cache.py\n"
+        "  ae hook pretool [flags]                 Run PreToolUse/BeforeTool hook handler\n"
     )
 
 
@@ -113,6 +143,38 @@ def _maybe_insert_repo(rest: List[str], repo: Path, explicit_repo: bool, allow_p
     return [str(repo), *rest]
 
 
+def _run_savings_cmd(tail: Sequence[str], orch_dir: str) -> int:
+    if orch_dir not in sys.path:
+        sys.path.insert(0, orch_dir)
+    from _ae_core import (  # type: ignore[import-not-found]
+        DEFAULT_RATE_PER_1M_USD,
+        format_savings_card,
+        format_statusline,
+        summarize_savings,
+    )
+
+    ap = argparse.ArgumentParser(prog="ae savings", description="Show recorded AgentEfficiency token & USD savings.")
+    ap.add_argument("--days", type=int, default=7, help="Time window in days (0 = all-time, default: 7)")
+    ap.add_argument("--all", dest="all_time", action="store_true", help="Show all-time savings")
+    ap.add_argument("--repo-name", default=None, help="Filter by repository basename")
+    ap.add_argument("--rate", type=float, default=DEFAULT_RATE_PER_1M_USD, help="Reference input $/1M tokens (default: 3.00)")
+    ap.add_argument("--statusline", action="store_true", help="Print 1-line status string for Claude Code statusLine or shell prompt")
+    ap.add_argument("--format", choices=["card", "compact", "json"], default="card")
+    args = ap.parse_args(tail)
+
+    days = None if (args.all_time or args.days <= 0) else args.days
+    summary = summarize_savings(days=days, rate_per_1m_usd=args.rate, repo_filter=args.repo_name)
+    if args.statusline:
+        print(format_statusline(summary))
+    elif args.format == "json":
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+    elif args.format == "compact":
+        print(format_statusline(summary))
+    else:
+        print(format_savings_card(summary))
+    return 0
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     repo, explicit_repo, rest = _split_global_flags(raw)
@@ -129,16 +191,48 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "- On repos with ≥15 files, prefer `ae search`, `ae outline`, and multi-target `ae slice a.py:foo b.py:10-40 --max-tokens 1200` over full-file reads (skip index ceremony on tiny <15-file single-file edits).\n"
             "- Wrap noisy test/build commands via `ae run -- <cmd>` (compresses logs by 80–95% and auto-slices failing stacktraces); run `ae tests-for` first to execute only affected tests before the final full suite.\n"
             "- Use `ae diff-pack` for reviews/resumes, `ae trace-pack` for raw stacktraces, and `ae checkpoint` / `ae brief` before compaction or agent handoffs. Never re-read unchanged files already inspected in the session.\n"
-            "- Audit real local session waste & trends read-only via `ae audit`.\n"
+            "- Audit real local session waste & always-on overhead via `ae audit` and `ae doctor`.\n"
             "<!-- agent-efficiency:end -->"
         )
         return 0
 
     cmd, tail = rest[0], rest[1:]
+
+    if cmd == "init":
+        sdir = _resolve_scripts_dir()
+        if sdir is None or not (sdir / "ae_init.py").is_file():
+            raise SystemExit("`ae init` requires the full AgentEfficiency package or repository checkout.")
+        if str(sdir) not in sys.path:
+            sys.path.insert(0, str(sdir))
+        import ae_init  # type: ignore[import-not-found]
+        forwarded = _maybe_insert_repo(tail, repo, explicit_repo, allow_positional_dir=True) if explicit_repo else tail
+        return int(ae_init.main(forwarded))
+
+    if cmd == "hook":
+        if not tail or tail[0] != "pretool":
+            raise SystemExit("Usage: ae hook pretool [--client claude|gemini] [--mode hint|rewrite] [--repo <dir>]")
+        sdir = _resolve_scripts_dir()
+        if sdir is None or not (sdir / "pretool_hook.py").is_file():
+            raise SystemExit("pretool_hook.py not found. Re-run `ae init` or `install.py --install-cli`.")
+        if str(sdir) not in sys.path:
+            sys.path.insert(0, str(sdir))
+        import pretool_hook  # type: ignore[import-not-found]
+        return int(pretool_hook.main(tail[1:]))
+
     skills_dir = _resolve_skills_dir()
     ctx_dir = str(skills_dir / "local-context-index" / "scripts")
     orch_dir = str(skills_dir / "adaptive-orchestration-handoff" / "scripts")
     cache_dir = str(skills_dir / "prompt-cache-manager" / "scripts")
+
+    if cmd == "savings":
+        return _run_savings_cmd(tail, orch_dir)
+
+    if cmd == "doctor":
+        if orch_dir not in sys.path:
+            sys.path.insert(0, orch_dir)
+        import context_doctor  # type: ignore[import-not-found]
+        forwarded_tail = _maybe_insert_repo(tail, repo, explicit_repo, allow_positional_dir=True)
+        return int(context_doctor.main(forwarded_tail))
 
     ctx_no_pos = {"index", "status", "map", "changed", "diff-pack", "watch"}
     ctx_with_pos = {"search", "symbols", "outline", "slice", "refs", "deps", "callgraph", "pack", "trace-pack", "tests-for", "show"}
@@ -150,7 +244,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         import context_index  # type: ignore[import-not-found]
 
         if cmd == "run":
-            # Support `ae run -- pytest -q`, `ae run --budget-tokens 500 -- pytest`, or `ae run /path/to/repo -- pytest`
             forwarded_tail = _maybe_insert_repo(tail, repo, explicit_repo, allow_positional_dir=True)
             return int(context_index.main(["run", *forwarded_tail]))
         forwarded_tail = _maybe_insert_repo(tail, repo, explicit_repo, allow_positional_dir=(cmd in ctx_no_pos))
@@ -163,7 +256,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             sys.path.insert(0, orch_dir)
         if cmd == "audit":
             import transcript_audit  # type: ignore[import-not-found]
-            return int(transcript_audit.main(tail))
+            audit_tail = list(tail)
+            if not _has_flag(audit_tail, "--format") and not any(t in ("-h", "--help") for t in audit_tail):
+                audit_tail.extend(["--format", "card"])
+            return int(transcript_audit.main(audit_tail))
         import agent_state  # type: ignore[import-not-found]
         if cmd == "state":
             if not tail:

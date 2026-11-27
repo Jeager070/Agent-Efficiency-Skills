@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling>=1.24.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agent-efficiency"
+version = "1.4.0"
+description = "Zero-dependency local context index, log compression, session memory, context doctor, and lean MCP server for AI coding agents."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+authors = [{ name = "Jeager070" }]
+keywords = ["ai", "coding-agent", "claude-code", "cursor", "codex", "gemini", "mcp", "skills", "tokens", "fts5"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = []
+
+[project.optional-dependencies]
+ast = ["tree-sitter-language-pack>=0.7.0"]
+watch = ["watchdog>=4.0.0"]
+llm = ["litellm>=1.40.0"]
+all = ["tree-sitter-language-pack>=0.7.0", "watchdog>=4.0.0", "litellm>=1.40.0"]
+
+[project.scripts]
+ae = "agent_efficiency.cli:main"
+agent-efficiency = "agent_efficiency.cli:main"
+ae-mcp = "agent_efficiency.mcp_entry:main"
+
+[project.urls]
+Homepage = "https://github.com/Jeager070/agent-efficiency-skills"
+Repository = "https://github.com/Jeager070/agent-efficiency-skills"
+Issues = "https://github.com/Jeager070/agent-efficiency-skills/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["agent_efficiency"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills" = "agent_efficiency/_bundle/skills"
+"scripts" = "agent_efficiency/_bundle/scripts"
+"mcp" = "agent_efficiency/_bundle/mcp"
+"rules" = "agent_efficiency/_bundle/rules"

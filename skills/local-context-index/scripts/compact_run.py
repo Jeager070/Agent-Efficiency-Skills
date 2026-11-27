@@ -19,7 +19,7 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-from _ae_core import atomic_write_text, estimate_tokens, is_within, redact_secrets, sanitize_inline  # noqa: E402
+from _ae_core import atomic_write_text, estimate_tokens, is_within, record_saving, redact_secrets, sanitize_inline  # noqa: E402
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
 _PY_FAIL_HDR_RE = re.compile(r"^(?:={3,}|-{3,}|FAIL:|ERROR:|FAILED |E\s+|AssertionError|Traceback \(most recent)")
@@ -242,6 +242,7 @@ def run_compact(
     if tp_data is not None:
         res["trace_pack"] = tp_data
         res["trace_slices_md"] = tp_md
+    record_saving("run", stats["raw_tokens_est"], stats["compact_tokens_est"], repo=repo_r)
     return res
 
 

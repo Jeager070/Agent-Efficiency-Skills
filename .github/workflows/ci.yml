@@ -29,11 +29,15 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Check shared core sync across skills
         run: python scripts/sync_shared.py --check
-      - name: Run unit, security, concurrency & MCP tests
+      - name: Run unit, security, concurrency, hook & MCP tests
         run: python -m unittest discover -s tests -v
       - name: Validate skill pack compliance
         run: python scripts/validate_skills.py
-      - name: Verify MCP server tool manifest
-        run: python mcp/server.py --list-tools
-      - name: Run efficiency benchmark
-        run: python benchmarks/benchmark_efficiency.py
+      - name: Verify MCP server core and full tool manifests
+        run: |
+          python mcp/server.py --profile core --list-tools
+          python mcp/server.py --profile full --list-tools
+      - name: Run synthetic & real-repo efficiency benchmarks
+        run: |
+          python benchmarks/benchmark_efficiency.py
+          python benchmarks/benchmark_efficiency.py --repo . --format md

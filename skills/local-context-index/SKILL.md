@@ -43,7 +43,7 @@ Retrieve only the exact files, outlines, and line ranges needed for the current 
    python3 <skill-dir>/scripts/context_index.py trace-pack <repo> --file err.log --budget-tokens 1500
    python3 <skill-dir>/scripts/context_index.py run <repo> --budget-tokens 800 -- pytest -q
    ```
-   *(If `ae` CLI is installed in `~/.local/bin/ae`, use short forms like `ae search`, `ae slice a.py:foo b.py:bar`, `ae tests-for`, `ae diff-pack`, `ae trace-pack`, `ae run -- pytest`.)*
+   *(If `ae` CLI is installed via `ae init` or `install.py --install-cli`, use short forms like `ae search`, `ae slice a.py:foo b.py:bar`, `ae tests-for`, `ae diff-pack`, `ae trace-pack`, `ae run -- pytest`, and check saved tokens via `ae savings`.)*
 6. **Refresh incrementally at phase/handoff boundaries** (`index <repo>` automatically adds `.agent-index/` to local `.git/info/exclude` and splits CamelCase/snake_case identifiers into FTS5 for natural keyword queries).
 
 ## Quick Reference

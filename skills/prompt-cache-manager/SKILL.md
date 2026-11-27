@@ -10,7 +10,7 @@ Keep stable context byte-identical at the front of every prompt, lint out cache-
 ## Target Runtime Guidance
 
 - **Custom LLM pipelines / SDK orchestrators:** Use the full loop (`register` → `build-payload` → provider API call → `record-usage` with real provider response JSON).
-- **Interactive IDE/CLI coding agents (Antigravity, Claude Code, Codex, Cursor):** Your host runtime constructs API payloads and manages provider caching automatically. Use `lint` / `diff` when auditing repo prompt files (`AGENTS.md`, `PROJECT_MAP.md`, `DECISIONS.md`), and **do not** run `build-payload` or fabricate `record-usage` numbers during ordinary coding turns.
+- **Interactive IDE/CLI coding agents (Antigravity, Claude Code, Codex, Cursor):** Your host runtime constructs API payloads and manages provider caching automatically. Use `ae doctor` or `prompt_cache.py lint` / `diff` when auditing repo prompt files (`CLAUDE.md`, `AGENTS.md`, `PROJECT_MAP.md`, `DECISIONS.md`) for cache-busters or secret leaks, and **do not** run `build-payload` or fabricate `record-usage` numbers during ordinary coding turns.
 
 ## 3-Layer Prompt Architecture (Strict Order)
 

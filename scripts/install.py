@@ -14,8 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILLS_DIR = ROOT / "skills"
 MCP_SRC = ROOT / "mcp" / "server.py"
 CLI_SRC = ROOT / "scripts" / "ae_cli.py"
+PRETOOL_SRC = ROOT / "scripts" / "pretool_hook.py"
 RULES_SRC = ROOT / "rules" / "AGENT_RULES.md"
 DEFAULT_MCP_TARGET = Path.home() / ".agent-efficiency" / "mcp"
+DEFAULT_HOOKS_TARGET = Path.home() / ".agent-efficiency" / "hooks"
 DEFAULT_CLI_TARGET = Path.home() / ".local" / "bin" / "ae"
 
 SKILL_PROFILES: Dict[str, List[str]] = {
@@ -28,8 +30,13 @@ RULES_PRESET_TARGETS: Dict[str, Path] = {
     "claude": Path.home() / ".claude" / "CLAUDE.md",
     "gemini": Path.home() / ".gemini" / "GEMINI.md",
     "codex": Path.home() / ".codex" / "AGENTS.md",
+    "cursor": Path.home() / ".cursor" / "rules" / "agent-efficiency.mdc",
+    "windsurf": Path.home() / ".codeium" / "windsurf" / "memories" / "global_rules.md",
+    "opencode": Path.home() / ".config" / "opencode" / "AGENTS.md",
+    "copilot": Path.home() / ".copilot" / "copilot-instructions.md",
 }
 
+_CURSOR_MDC_HEADER = "---\ndescription: AgentEfficiency minimal-context, log-compression, and session-memory workflow\nalwaysApply: true\n---\n\n"
 _RULES_START = "<!-- agent-efficiency:start -->"
 _RULES_END = "<!-- agent-efficiency:end -->"
 
@@ -44,6 +51,10 @@ PRESET_TARGETS: Dict[str, Path] = {
     "claude": Path.home() / ".claude" / "skills",
     "gemini": Path.home() / ".gemini" / "config" / "skills",
     "codex": Path.home() / ".codex" / "skills",
+    "cursor": Path.home() / ".cursor" / "skills",
+    "windsurf": Path.home() / ".codeium" / "windsurf" / "skills",
+    "opencode": Path.home() / ".config" / "opencode" / "skills",
+    "copilot": Path.home() / ".copilot" / "skills",
 }
 
 
@@ -86,7 +97,7 @@ def _merge_rules_file(target: Path, snippet: str, *, dry_run: bool = False) -> s
         updated = existing.rstrip() + "\n\n" + block
         act = "appended"
     else:
-        updated = block
+        updated = (_CURSOR_MDC_HEADER + block) if target.suffix.lower() == ".mdc" else block
         act = "created"
     if not dry_run:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -179,6 +190,7 @@ def install_skills(
         actions.append({"skill": "mcp-server", "action": f"{'would_' if dry_run else ''}install_mcp", "target": mcp_installed})
 
     cli_installed: Optional[str] = None
+    hooks_installed: Optional[str] = None
     if install_cli and CLI_SRC.is_file():
         cli_dst = cli_target.expanduser().resolve()
         if not dry_run:
@@ -188,6 +200,16 @@ def install_skills(
             cli_dst.chmod(0o755)
         cli_installed = str(cli_dst)
         actions.append({"skill": "ae-cli", "action": f"{'would_' if dry_run else ''}install_cli", "target": cli_installed})
+        # Also install standalone pretool_hook.py alongside CLI so runtime hooks work even if source repo moves
+        if PRETOOL_SRC.is_file():
+            hooks_dir = (cli_dst.parent.parent / "share" / "agent-efficiency" / "hooks") if str(cli_target) != str(DEFAULT_CLI_TARGET) else DEFAULT_HOOKS_TARGET
+            pt_dst = hooks_dir.expanduser().resolve() / "pretool_hook.py"
+            if not dry_run:
+                pt_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(PRETOOL_SRC, pt_dst)
+                pt_dst.chmod(0o755)
+            hooks_installed = str(pt_dst)
+            actions.append({"skill": "pretool-hook", "action": f"{'would_' if dry_run else ''}install_hook", "target": hooks_installed})
 
     rules_installed: Optional[str] = None
     if install_rules and RULES_SRC.is_file():
@@ -196,7 +218,7 @@ def install_skills(
         rules_installed = str(rt)
         actions.append({"skill": "agent-rules", "action": act, "target": rules_installed})
 
-    return {"target_dir": str(target_dir), "profile": profile, "mode": mode, "dry_run": dry_run, "verified": verify, "mcp_server": mcp_installed, "cli_bin": cli_installed, "rules_file": rules_installed, "actions": actions}
+    return {"target_dir": str(target_dir), "profile": profile, "mode": mode, "dry_run": dry_run, "verified": verify, "mcp_server": mcp_installed, "cli_bin": cli_installed, "pretool_hook": hooks_installed, "rules_file": rules_installed, "actions": actions}
 
 
 def uninstall_skills(
@@ -229,7 +251,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--runtime",
         choices=sorted(PRESET_TARGETS.keys()),
         default="agents",
-        help="Target preset: agents (~/.agents/skills), claude, gemini, or codex",
+        help="Target preset: agents, claude, codex, copilot, cursor, gemini, opencode, or windsurf",
     )
     ap.add_argument("--target", type=Path, default=None, help="Explicit target directory (overrides --runtime)")
     ap.add_argument("--skill", action="append", default=None, help="Install/uninstall only named skill (repeatable)")

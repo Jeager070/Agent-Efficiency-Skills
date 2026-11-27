@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""AgentEfficiency — 1-command onboarding wizard (`ae init`).
+
+Auto-detects installed coding agents (Claude Code, Gemini/Antigravity, Codex, Cursor, OpenCode,
+Windsurf, Copilot, generic ~/.agents), installs skills + short `ae` CLI + non-destructive workflow
+rules, optionally configures repo hooks (hint-only by default; opt-in `--auto-wrap`) and lean
+7-tool MCP server (`--mcp --mcp-profile core`), and builds the initial repo index.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+import install as installer  # noqa: E402
+import setup_hooks  # noqa: E402
+
+
+def _runtime_targets_for_home(home: Path) -> Dict[str, Dict[str, Path]]:
+    return {
+        "claude": {"probe": home / ".claude", "skills": home / ".claude" / "skills", "rules": home / ".claude" / "CLAUDE.md"},
+        "gemini": {"probe": home / ".gemini", "skills": home / ".gemini" / "config" / "skills", "rules": home / ".gemini" / "GEMINI.md"},
+        "codex": {"probe": home / ".codex", "skills": home / ".codex" / "skills", "rules": home / ".codex" / "AGENTS.md"},
+        "cursor": {"probe": home / ".cursor", "skills": home / ".cursor" / "skills", "rules": home / ".cursor" / "rules" / "agent-efficiency.mdc"},
+        "opencode": {"probe": home / ".config" / "opencode", "skills": home / ".config" / "opencode" / "skills", "rules": home / ".config" / "opencode" / "AGENTS.md"},
+        "windsurf": {"probe": home / ".codeium" / "windsurf", "skills": home / ".codeium" / "windsurf" / "skills", "rules": home / ".codeium" / "windsurf" / "memories" / "global_rules.md"},
+        "copilot": {"probe": home / ".copilot", "skills": home / ".copilot" / "skills", "rules": home / ".copilot" / "copilot-instructions.md"},
+        "agents": {"probe": home / ".agents", "skills": home / ".agents" / "skills", "rules": home / ".agents" / "AGENTS.md"},
+    }
+
+
+def detect_runtimes(home: Optional[Path] = None) -> List[str]:
+    h = (home or Path.home()).expanduser().resolve()
+    table = _runtime_targets_for_home(h)
+    found = [name for name in ("claude", "gemini", "codex", "cursor", "opencode", "windsurf", "copilot") if table[name]["probe"].exists()]
+    if not found:
+        return ["agents"]
+    return found
+
+
+def run_init(
+    repo: Optional[Path] = None,
+    *,
+    runtimes: Optional[Sequence[str]] = None,
+    profile: str = "ide",
+    home: Optional[Path] = None,
+    install_cli: bool = True,
+    install_rules: bool = True,
+    install_mcp: bool = False,
+    mcp_profile: str = "core",
+    setup_runtime_hooks: bool = False,
+    auto_wrap: bool = False,
+    setup_git_hooks: bool = False,
+    run_index: bool = True,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    h = (home or Path.home()).expanduser().resolve()
+    repo_r = (repo or Path.cwd()).expanduser().resolve()
+    table = _runtime_targets_for_home(h)
+
+    if runtimes:
+        chosen: List[str] = []
+        for raw_r in runtimes:
+            for part in str(raw_r).split(","):
+                p = part.strip().lower()
+                if not p:
+                    continue
+                if p == "all":
+                    chosen.extend(table.keys())
+                elif p in table:
+                    chosen.append(p)
+                else:
+                    raise SystemExit(f"Unknown runtime {p!r}. Choose from: {', '.join(sorted(table))} or 'all'.")
+        chosen = list(dict.fromkeys(chosen))
+    else:
+        chosen = detect_runtimes(h)
+
+    cli_target = h / ".local" / "bin" / "ae"
+    mcp_target = h / ".agent-efficiency" / "mcp"
+    installed_results: List[Dict[str, Any]] = []
+    primary_skills_dir: Optional[Path] = None
+    pretool_hook_path: Optional[Path] = None
+
+    for idx_i, rt in enumerate(chosen):
+        spec = table[rt]
+        is_first = idx_i == 0
+        res = installer.install_skills(
+            spec["skills"],
+            profile=profile,
+            mode="copy",
+            force=True,
+            dry_run=dry_run,
+            verify=True,
+            install_mcp=(install_mcp and is_first),
+            mcp_target_dir=mcp_target,
+            install_cli=(install_cli and is_first),
+            cli_target=cli_target,
+            install_rules=install_rules,
+            rules_target=spec["rules"],
+        )
+        res["runtime"] = rt
+        installed_results.append(res)
+        if primary_skills_dir is None:
+            primary_skills_dir = spec["skills"]
+        if res.get("pretool_hook"):
+            pretool_hook_path = Path(str(res["pretool_hook"]))
+
+    # Optional repo-level setup (only if target repo looks like a project directory)
+    is_git = (repo_r / ".git").exists()
+    hooks_results: List[Dict[str, Any]] = []
+    if setup_runtime_hooks or auto_wrap:
+        hook_clients = [c for c in ("claude", "gemini") if c in chosen] or ["claude"]
+        for hc in hook_clients:
+            hcfg = setup_hooks.generate_runtime_hooks(
+                hc,
+                repo_r,
+                skills_dir=primary_skills_dir if not dry_run else None,
+                include_pretool=True,
+                auto_wrap=auto_wrap,
+                pretool_script=pretool_hook_path if (pretool_hook_path and pretool_hook_path.is_file()) else None,
+            )
+            written = False
+            if not dry_run:
+                target = Path(hcfg["target_file"])
+                target.parent.mkdir(parents=True, exist_ok=True)
+                existing = json.loads(target.read_text(encoding="utf-8")) if target.is_file() else {}
+                merged = setup_hooks.merge_runtime_hooks(existing, hcfg["config"]["hooks"])
+                target.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+                written = True
+            hooks_results.append({"client": hc, "target_file": hcfg["target_file"], "auto_wrap": auto_wrap, "written": written})
+
+    git_hooks_res: Optional[Dict[str, Any]] = None
+    if setup_git_hooks and is_git:
+        git_hooks_res = setup_hooks.manage_git_hooks(
+            repo_r,
+            dry_run=dry_run,
+            skills_dir=primary_skills_dir if not dry_run else None,
+        )
+
+    index_res: Optional[Dict[str, Any]] = None
+    if run_index and is_git and not dry_run:
+        ctx_dir = str(installer.SKILLS_DIR / "local-context-index" / "scripts")
+        if ctx_dir not in sys.path:
+            sys.path.insert(0, ctx_dir)
+        import context_index  # type: ignore[import-not-found]
+        index_res = context_index.index(repo_r)
+
+    mcp_cfg: Optional[Dict[str, Any]] = None
+    if install_mcp:
+        mcp_cfg = setup_hooks.generate_mcp_config(
+            client=chosen[0] if chosen[0] in ("claude", "cursor", "gemini", "codex") else "generic",
+            server_path=mcp_target / "server.py",
+            skills_dir=primary_skills_dir,
+            profile=mcp_profile,
+        )
+
+    return {
+        "dry_run": dry_run,
+        "profile": profile,
+        "runtimes": chosen,
+        "repo": str(repo_r),
+        "is_git_repo": is_git,
+        "cli_bin": str(cli_target) if install_cli else None,
+        "installs": installed_results,
+        "runtime_hooks": hooks_results,
+        "git_hooks": git_hooks_res,
+        "index": index_res,
+        "mcp_config": mcp_cfg,
+    }
+
+
+def format_init_summary(res: Dict[str, Any]) -> str:
+    mode_tag = " [DRY-RUN]" if res["dry_run"] else ""
+    rts = ", ".join(res["runtimes"])
+    lines = [
+        "┌──────────────────────────────────────────────────────────────┐",
+        f"│  AgentEfficiency Init Complete{mode_tag:<31}│",
+        "├──────────────────────────────────────────────────────────────┤",
+        f"│  Runtimes : {rts:<48} │",
+        f"│  Profile  : {res['profile']:<48} │",
+    ]
+    if res.get("cli_bin"):
+        cb = str(res["cli_bin"])[-48:]
+        lines.append(f"│  CLI      : {cb:<48} │")
+    if res.get("runtime_hooks"):
+        for h in res["runtime_hooks"]:
+            mode_s = "opt-in auto-wrap" if h["auto_wrap"] else "safe hint-only"
+            row = f"  Hooks    : {h['client']} ({mode_s})"
+            lines.append(f"│{row:<62}│")
+    if res.get("index"):
+        idx = res["index"]
+        row = f"  Indexed  : {idx.get('indexed', 0)} files, {idx.get('symbols', 0)} symbols"
+        lines.append(f"│{row:<62}│")
+    if res.get("mcp_config"):
+        row = f"  MCP      : profile={res['mcp_config']['profile']} (lean schema)"
+        lines.append(f"│{row:<62}│")
+    lines.extend([
+        "├──────────────────────────────────────────────────────────────┤",
+        "│  Try right now:                                              │",
+        "│    ae audit                  See your real IDE token waste   │",
+        "│    ae doctor                 Check always-on context bloat   │",
+        "│    ae run -- pytest -q       Compress logs + slice crashes   │",
+        "│    ae savings --statusline   Live savings counter            │",
+        "└──────────────────────────────────────────────────────────────┘",
+    ])
+    return "\n".join(lines)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="1-command AgentEfficiency setup: auto-detect IDEs, install skills/CLI/rules, optional hooks & lean MCP.")
+    ap.add_argument("repo", nargs="?", type=Path, default=Path.cwd(), help="Target repository directory (defaults to cwd)")
+    ap.add_argument("--runtime", action="append", default=None, help="Explicit runtime(s) (comma-separated or repeatable): claude,gemini,codex,cursor,opencode,windsurf,copilot,agents,all")
+    ap.add_argument("--profile", choices=sorted(installer.SKILL_PROFILES.keys()), default="ide", help="Skill bundle: 'ide' (2 core skills, default) or 'full' (adds pipeline prompt-cache-manager)")
+    ap.add_argument("--hooks", action="store_true", help="Write non-destructive runtime hooks (SessionStart, PostToolUse, PreCompact, Stop + safe hint-only PreToolUse)")
+    ap.add_argument("--auto-wrap", action="store_true", help="Opt-in: enable PreToolUse shell rewrite for simple pipe-free test/build commands (implies --hooks)")
+    ap.add_argument("--git-hooks", action="store_true", help="Install worktree-aware Git post-commit/checkout/merge auto-reindex hooks")
+    ap.add_argument("--mcp", action="store_true", help="Install standalone MCP server and print lean `--profile core` config")
+    ap.add_argument("--mcp-profile", choices=["core", "ide", "full"], default="core", help="MCP tool profile when --mcp is set (default: core = 7 tools)")
+    ap.add_argument("--no-cli", action="store_true", help="Skip installing ~/.local/bin/ae")
+    ap.add_argument("--no-rules", action="store_true", help="Skip merging 6-line workflow rules into CLAUDE.md/GEMINI.md/AGENTS.md/Cursor .mdc")
+    ap.add_argument("--no-index", action="store_true", help="Skip building initial repository index")
+    ap.add_argument("--home", type=Path, default=None, help="Override home directory (useful for isolated testing)")
+    ap.add_argument("--dry-run", action="store_true", help="Preview all actions without modifying files")
+    ap.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output")
+    args = ap.parse_args(argv)
+
+    res = run_init(
+        args.repo,
+        runtimes=args.runtime,
+        profile=args.profile,
+        home=args.home,
+        install_cli=not args.no_cli,
+        install_rules=not args.no_rules,
+        install_mcp=args.mcp,
+        mcp_profile=args.mcp_profile,
+        setup_runtime_hooks=args.hooks,
+        auto_wrap=args.auto_wrap,
+        setup_git_hooks=args.git_hooks,
+        run_index=not args.no_index,
+        dry_run=args.dry_run,
+    )
+    if args.as_json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        print(format_init_summary(res))
+        if res.get("mcp_config"):
+            print("\nMCP Server Config (paste into your client settings):")
+            print(json.dumps({"mcpServers": res["mcp_config"]["mcpServers"]}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

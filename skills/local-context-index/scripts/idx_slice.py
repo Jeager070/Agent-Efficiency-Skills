@@ -8,7 +8,7 @@ import stat
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from _ae_core import estimate_tokens, git_cmd, is_within, normalize_rel_path, redact_secrets, sanitize_inline
+from _ae_core import estimate_tokens, git_cmd, is_within, normalize_rel_path, record_saving, redact_secrets, sanitize_inline
 from idx_db import db_open
 from idx_ignore import MAX_BYTES_DEFAULT, is_binary_bytes, is_ignored, load_ancestor_gitignore_rules, load_repo_config
 from idx_indexer import index
@@ -82,6 +82,7 @@ def file_outline(repo: Path, rel_path: str) -> Dict[str, Any]:
     otok = estimate_tokens(json.dumps(outline, ensure_ascii=False))
     outline["outline_tokens_est"] = otok
     outline["token_savings_pct"] = round(max(0.0, (1.0 - otok / max(1, row[2])) * 100), 1)
+    record_saving("outline", int(row[2]), otok, repo=repo)
     return outline
 
 
@@ -104,6 +105,7 @@ def slice_file(
     symbol: Optional[str] = None,
     context: int = 2,
     max_tokens: Optional[int] = None,
+    _record_savings: bool = True,
 ) -> Dict[str, Any]:
     repo = repo.resolve()
     raw_p, start, end, symbol = _parse_slice_spec(rel_path, start, end, symbol)
@@ -189,6 +191,8 @@ def slice_file(
         sliced_text, hi = "\n".join(kept), lo + len(kept) - 1
 
     stok = estimate_tokens(sliced_text)
+    if _record_savings:
+        record_saving("slice", full_tokens, stok, repo=repo)
     return {
         "path": rel, "sha": disk_sha[:12], "index_stale": stale, "symbol": matched_symbol,
         "start_line": lo, "end_line": hi, "total_lines": total_lines, "truncated": truncated,
@@ -227,7 +231,7 @@ def slice_many(
             # Reserve ~18 tok per slice header so rendered compact output stays strictly <= max_tokens
             per_cap = max(20, (rem_budget // rem_count) - 18)
         try:
-            sl = slice_file(repo, raw_t, context=context, max_tokens=per_cap)
+            sl = slice_file(repo, raw_t, context=context, max_tokens=per_cap, _record_savings=False)
             sl["target"] = raw_t
             slices.append(sl)
             seen_full_by_file[sl["path"]] = max(seen_full_by_file.get(sl["path"], 0), sl["full_file_tokens_est"])
@@ -240,6 +244,7 @@ def slice_many(
 
     total_slice_tok = sum(s["slice_tokens_est"] for s in slices)
     total_full_tok = sum(seen_full_by_file.values())
+    record_saving("slice", total_full_tok, total_slice_tok, repo=repo)
     return {
         "requested": len(clean_targets),
         "count": len(slices),

@@ -1,54 +1,121 @@
-# Agent Efficiency Skills
+# Agent Efficiency Skills (`ae`)
 
-**Cut noisy test-log & session-resume overhead by up to 94–97% — and reduce code-reading tokens across medium/large repos even against disciplined `rg` + range-read agents.**
+**Stop paying your AI coding agent to re-read the same files and paste 3,000-line test logs into every turn.**
 
 [![CI](https://github.com/Jeager070/agent-efficiency-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/Jeager070/agent-efficiency-skills/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
 ![Dependencies: none](https://img.shields.io/badge/core%20deps-stdlib%20only-brightgreen)
 
-Works with **Claude Code**, **Codex**, **Gemini CLI**, **Antigravity**, **Cursor**, and custom LLM pipelines. Runs 100% locally on **Python 3.9+ standard library + SQLite FTS5** (zero required external packages, ~16–21 MB peak RAM, no background daemon).
+Cut noisy test-log & session-resume overhead by **up to 94–97%**, trim code-reading tokens by **20–80%** even against disciplined `rg` + range-read agents, and audit your real IDE token waste & always-on context bloat in 3 seconds.
+
+Works with **Claude Code**, **Cursor**, **Codex**, **Gemini CLI**, **Antigravity**, **OpenCode**, **Windsurf**, **Copilot**, and custom LLM pipelines. Runs 100% locally on **Python 3.9+ standard library + SQLite FTS5** (zero required packages, ~16–21 MB peak RAM, no background daemon).
+
+![Before and after comparison of pytest output vs ae run](docs/assets/before-after-run.svg)
+
+---
+
+## 10-Second Try-It-Now (Zero Repo Changes, Read-Only)
+
+See what your coding agents actually burned last week — and how many always-on tokens your rules, skills, and MCP servers tax every single turn:
+
+```bash
+# Run directly from GitHub via uvx (zero install, strictly read-only):
+uvx --from git+https://github.com/Jeager070/agent-efficiency-skills.git ae audit
+uvx --from git+https://github.com/Jeager070/agent-efficiency-skills.git ae doctor
+```
+
+> *(Once published to PyPI, the short form `uvx agent-efficiency audit` works directly too.)*
+
+![ae audit visual session receipt and ae doctor context bloat analyzer](docs/assets/audit-doctor-card.svg)
+
+---
+
+## 1-Command Setup (`ae init`)
+
+### Option A — Install via `pipx` / `pip` + `ae init` (Recommended)
+```bash
+pipx install git+https://github.com/Jeager070/agent-efficiency-skills.git
+# Optional native tree-sitter AST upgrade for JS/TS/Go/Rust/Java:
+# pipx install "agent-efficiency[ast] @ git+https://github.com/Jeager070/agent-efficiency-skills.git"
+
+# Auto-detects Claude Code, Cursor, Codex, Gemini, OpenCode, Windsurf & Copilot:
+ae init                         # Skills (--profile ide) + ae CLI + 6-line rules + repo index
+ae init --hooks                 # + Non-destructive hooks (PreToolUse in safe hint-only mode)
+ae init --hooks --auto-wrap     # + Explicit opt-in: auto-wrap simple pipe-free test/build cmds
+ae init --mcp                   # + Standalone lean MCP server (--profile core: 7 tools, ~622 tok)
+```
+
+### Option B — From a Local Clone (No `pipx`/`uvx` Needed)
+```bash
+git clone https://github.com/Jeager070/agent-efficiency-skills.git
+cd agent-efficiency-skills
+
+python3 scripts/ae_init.py . --hooks
+# Or target a single runtime explicitly:
+python3 scripts/install.py --runtime claude --profile ide --install-cli --install-rules --force
+python3 scripts/install.py --runtime cursor --profile ide --install-cli --install-rules --force
+```
+
+### Option C — Claude Code Plugin Marketplace
+This repository ships `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`:
+```text
+/plugin marketplace add Jeager070/agent-efficiency-skills
+/plugin install agent-efficiency
+```
+
+---
+
+## Why It Actually Gets Used (Not Forgotten Like Normal Skills)
+
+1. **Short global `ae` CLI + 6-line behavioral rules** ([rules/AGENT_RULES.md](rules/AGENT_RULES.md)) merged non-destructively into `CLAUDE.md`, `GEMINI.md`, `AGENTS.md`, or `.cursor/rules/agent-efficiency.mdc` (`alwaysApply: true`).
+2. **Safe-by-default `PreToolUse` / `BeforeTool` hook** ([scripts/pretool_hook.py](scripts/pretool_hook.py)):
+   - **Default (`--mode hint`):** Never rewrites commands silently. Adds a concise non-blocking tip on noisy test/build runs and nudges when the agent is about to re-read an unchanged >150-line file in full.
+   - **Explicit opt-in (`ae init --auto-wrap` / `--mode rewrite`):** Transparently wraps *only* simple, pipe-free, non-interactive test/build commands (`pytest`, `npm test`, `cargo test`, `go test`, `vitest`, `tsc`, etc.) through `ae run`. Commands with pipes (`|`), redirects (`>`), chains (`&&`/`;`), subshells, complex env prefixes, or interactive/watch flags (`-i`, `--pdb`, `--watch`, `-w`) are **never** touched.
+3. **Lean 7-tool MCP Core Profile (`--profile core`):** Full 39-tool MCP servers cost **~3,274 schema tokens every turn**. `ae init --mcp` and `setup_hooks.py mcp-config` default to `--profile core` (**7 tools, ~622 tokens — −81% schema tax**).
+4. **Live Savings Counter & Statusline (`ae savings`):** Every `ae run`, `ae slice`, and `ae outline` logs local token savings. Drop `ae savings --statusline` into your shell prompt or Claude Code statusline:
+   ```text
+   ae: -142.3k tok (-86%, ~$0.43 saved / 7d)
+   ```
 
 ---
 
 ## Core IDE Skills vs. Optional Pipeline Skill
 
-To avoid bloat, the suite separates **everyday IDE skills** from **custom API-pipeline tooling**:
+| Bundle | Skills | Always-On Load | Who Needs It |
+|---|---|---:|---|
+| **`--profile ide` (default)** | `local-context-index` + `adaptive-orchestration-handoff` | **~119 tok** | Everyday coding in Claude Code, Cursor, Codex, Gemini CLI, Antigravity, OpenCode, Windsurf, Copilot |
+| **`--profile full`** | Adds `prompt-cache-manager` | **~170 tok** | Custom Anthropic / OpenAI / Gemini / Bedrock API pipeline builders |
 
-### Core IDE Bundle (`--profile ide`, ~121 always-loaded tokens)
-Install these for Claude Code, Antigravity, Codex, Gemini CLI, and Cursor:
-
-| Skill | Focus | Key Capabilities |
-|---|---|---|
-| **`local-context-index`** | Minimal code context, logs & test impact | Incremental lock-safe SQLite FTS5 index (schema v5 with CamelCase/snake_case/kebab-case identifier splitting), static symbol **call graph**, monorepo alias resolution (`tsconfig.json`, `package.json` workspaces, `go.mod`), multi-target live `slice` (`a.py:foo b.py:10-40`), `diff-pack`, `trace-pack`, `tests-for`, and `run` (80–95% log compression + auto-sliced failing stacktraces). |
-| **`adaptive-orchestration-handoff`** | Session memory, handoffs & transcript audit | Modular atomic state (`state_store.py`, `state_ops.py`, `state_render.py`), zero-friction `checkpoint` (`CHECKPOINT.md`), 1-call `session-start`/`brief` with live SHA drift detection, ADRs (`DECISIONS.md`), anti-duplication dead-end log, local `.git/info/exclude`, and read-only IDE `audit-sessions` (repeat-read waste, USD cost & trends). *(Optional subagent/pipeline routing lives separately in `route_task.py` / `llm_adapter.py`.)* |
-
-### Optional API-Pipeline Skill (`--profile full`, +51 tokens)
-| Skill | Focus | When to Install |
-|---|---|---|
-| **`prompt-cache-manager`** | Provider prompt-cache engineering | **Skip for standard IDE chat** (your IDE manages caching automatically). Install only if you build custom Anthropic, OpenAI (Chat + Responses API), Gemini, or Bedrock API pipelines and want L0/L1 prefix linting, payload builders, and verified cache telemetry. |
+- **`local-context-index`**: Incremental SQLite FTS5 index (schema v5, CamelCase/snake_case/kebab-case splitting), static symbol **call graph**, monorepo alias resolution (`tsconfig.json`, `package.json` workspaces, `go.mod`), multi-target live `slice` (`a.py:foo b.py:10-40`), `diff-pack`, `trace-pack`, `tests-for`, and `run` (80–95% log compression + auto-sliced failing stacktraces).
+- **`adaptive-orchestration-handoff`**: Zero-friction `checkpoint` (`CHECKPOINT.md`), 1-call `session-start`/`brief` with live SHA drift detection, ADRs (`DECISIONS.md`), anti-duplication dead-end memory, read-only IDE `audit` (Claude Code, Antigravity, Codex, Gemini, Cursor, OpenCode, Cline), and `doctor` (always-on context bloat, MCP schema tax, cache-busters & secret leaks). Optional subagent/pipeline routing in `route_task.py`.
+- **`prompt-cache-manager`** *(optional)*: L0/L1 prefix linting, provider cache payload builders (Anthropic, OpenAI Chat & Responses API, Gemini, Bedrock), and verified telemetry tracking.
 
 ---
 
-## Real-World & Benchmark Measurements
+## Reproducible Real-World Benchmarks (Zero API Cost)
 
-Every number below is reproducible locally via `python3 benchmarks/benchmark_efficiency.py`.
+Run on **any** local or open-source repository (non-destructive copy in a temp dir) — compares against both naive reads **and** a disciplined `rg` + 90-line range-read baseline, and verifies **100% deterministic diagnostic fidelity** (target symbol definitions, `AssertionError`, and exact `>>>` crash line preserved):
 
-### 1. Real-Repository Benchmark (`agent-efficiency-skills` itself: 64 files, 524 symbols, 971 calls, ~188,786 tok)
-Reproduce with `python3 benchmarks/benchmark_efficiency.py --repo .` (Apple Silicon, Python 3.9, stdlib backend):
+```bash
+python3 benchmarks/benchmark_efficiency.py --repo . --format md
+# Benchmark multiple OSS repos side by side (e.g. local clones of Flask & a TS app):
+python3 benchmarks/benchmark_efficiency.py --repo /path/to/flask --repo /path/to/ts-app --format md
+```
 
-| Task | Naive Baseline | Disciplined (`rg` + 90L ranges) | With `ae` | Reduction |
-|---|---:|---:|---:|---|
-| Read 3 symbols across 3 files (`idx_parsers.py`, `server.py`, `transcript_audit.py`) | 24,887 tok | 5,065 tok | **654 tok** (`ae slice`) | **-97.4%** vs naive · **-87.1%** vs disciplined |
-| Debug 181-test failure + failing file | 10,749 tok | — | **319 tok** (`ae run` + `trace-pack`) | **-97.0%** *(and stops log noise repeating every turn)* |
-| Index speed (this 64-file repo) | — | — | **837 ms** cold · **33 ms** inc · **4 ms** search | — |
+### Measured on `agent-efficiency-skills` (78 files, 617 symbols, Apple Silicon, Python 3.9 stdlib)
 
-### 2. Synthetic 35-File Multi-Language Suite & Scale Tests
-Reproduce with `python3 benchmarks/benchmark_efficiency.py`:
+| Task | Naive Baseline | Disciplined (`rg` + 90L) | With `ae` | Reduction | Fidelity |
+|---|---:|---:|---:|---:|:---:|
+| Read 3 symbols across 3 files (`ae slice`) | 27,410 tok | 2,897 tok | **562 tok** | **-97.9%** vs naive · **-80.6%** vs `rg` | PASS |
+| Debug 181-test failure + failing file (`ae run` + `trace-pack`) | 11,110 tok | — | **271 tok** | **-97.6%** *(stops noise repeating every turn)* | PASS |
+| Index speed (78 files) | — | — | **960 ms** cold · **34 ms** inc · **4.9 ms** search | — | — |
+
+### Synthetic 35-File Multi-Language Suite & 1,000-File Scaling (`python3 benchmarks/benchmark_efficiency.py`)
 
 | Scenario | Naive Baseline | Disciplined Baseline | AgentEfficiency | Reduction |
 |---|---:|---:|---:|---|
-| Exploration (`map`+`search`+`outline`+`slice` / warm `search`+`slice`) | 16,354 tok | 2,456 tok | **2,156 tok** cold / **559 tok** warm | **-86.8%** vs naive · **-77.2%** vs disciplined |
+| Exploration (`map`+`search`+`outline`+`slice` / warm `search`+`slice`) | 16,354 tok | 2,456 tok | **2,156 tok** cold / **559 tok** warm | **-86.8%** vs naive · **-77.2%** vs `rg` |
 | Session resume (`checkpoint` + `brief`) | 1,636 tok | — | **96 tok** | **-94.1%** |
 | Persistent state (decision + dead-end memory) | 6,104 tok | — | **285 tok** | **-95.3%** |
 | Subagent handoff (`brief` + `slice`) | 16,354 tok | — | **463 tok** | **-97.2%** |
@@ -57,93 +124,72 @@ Reproduce with `python3 benchmarks/benchmark_efficiency.py`:
 
 **Scaling (1,000 files / 10,000 symbols, Apple Silicon):** cold index **1.05 s**, incremental edit **166 ms**, FTS5 search **3.3 ms**, call-graph **3.0 ms**, SQLite DB **6.2 MB**.
 
-> **Honest scope:** Against an already disciplined agent using `rg` + tight line-range reads, typical everyday code-reading savings are **20–50%** on medium/large repos (and higher on large multi-file symbol lookups). The largest universal savings come from `ae run` (log compression + failing trace slices), `ae tests-for`, and `ae checkpoint`/`brief` across compactions and handoffs. On tiny `<15`-file single-file edits, skip the index and read directly.
+> **Honest scope:** Against an already disciplined agent using `rg` + tight line-range reads, typical everyday code-reading savings are **20–50%** on medium/large repos (and higher on multi-file symbol lookups). The largest universal savings come from `ae run`, `ae tests-for`, `ae doctor` (cutting always-on MCP/rules tax), and `ae checkpoint`/`brief` across compactions. On tiny `<15`-file single-file edits, read directly.
 
 ---
 
-## Installation (IDE Quickstart — 1 Command)
-
-Agents rarely invoke installed skills automatically unless a short behavioral rule reminds them when to use `ae` instead of dumping full files or raw test logs. The installer sets up **skills + the short global `ae` CLI (`~/.local/bin/ae`) + non-destructive agent rules (`rules/AGENT_RULES.md`)** in one pass:
-
-```bash
-git clone https://github.com/Jeager070/agent-efficiency-skills.git
-cd agent-efficiency-skills
-
-# Recommended for IDE users (2 core IDE skills + `ae` CLI + concise workflow rules):
-python3 scripts/install.py --runtime claude --profile ide --install-cli --install-rules --force
-python3 scripts/install.py --runtime gemini --profile ide --install-cli --install-rules --force
-python3 scripts/install.py --runtime codex  --profile ide --install-cli --install-rules --force
-
-# Custom API-pipeline builders (includes `prompt-cache-manager`):
-python3 scripts/install.py --runtime claude --profile full --install-cli --install-rules --force
-
-# Uninstall cleanly:
-python3 scripts/install.py --runtime gemini --uninstall
-```
-
-Or copy [rules/AGENT_RULES.md](rules/AGENT_RULES.md) (6 lines) manually into your project's `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, or `.cursor/rules/` — or print it anytime with `ae rules-snippet`.
-
-### Optional Automation (Git Hooks, Runtime Hooks & MCP Server)
-
-```bash
-# Auto-reindex on git commit/checkout/merge (worktree-aware; preserves existing hooks):
-python3 scripts/setup_hooks.py git /path/to/repo
-
-# Non-destructively merge SessionStart, AfterTool/PostToolUse, PreCompact/PreCompress & Stop hooks:
-python3 scripts/setup_hooks.py runtime /path/to/repo --client claude --write
-python3 scripts/setup_hooks.py runtime /path/to/repo --client gemini --write
-
-# Optional standalone MCP server (39 tools, stdlib-only — note: CLI skills use ~121–172 tok vs ~4k tok for MCP schemas):
-python3 scripts/install.py --runtime gemini --install-mcp --force
-python3 scripts/setup_hooks.py mcp-config --client claude
-```
-
----
-
-## Daily CLI Usage (`ae`)
+## Daily CLI Reference (`ae`)
 
 `<repo>` defaults to the current working directory (override with `ae -C /other/repo ...`):
 
 ```bash
-ae index                                        # Incremental FTS5 + call-graph index (auto-excluded in .git/info/exclude)
+# Onboarding, Waste Audit & Diagnostics
+ae init [--hooks] [--auto-wrap] [--mcp]         # Auto-detect IDEs & install skills/CLI/rules/hooks
+ae audit [--limit 6 --format card|compact|json] # Visual IDE transcript waste, USD cost & trends
+ae doctor [--repo-only --format card|json]      # Always-on rules/skills/MCP bloat & cache-buster audit
+ae savings [--days 7] [--statusline]            # Token & USD savings receipt / statusline string
+
+# Minimal Code Context, Logs & Affected Tests
+ae index                                        # Incremental FTS5 + call-graph index (.git/info/exclude)
 ae search "token refresh"                       # Finds refreshAccessToken via identifier splitting
 ae outline src/auth.py                          # Imports + symbol signatures & line ranges
 ae slice a.py:foo b.py:Service.bar c.py:10-40 --max-tokens 1200
-ae deps src/auth.py --depth 2                   # Import blast radius (tsconfig / workspaces / go.mod aware)
+ae deps src/auth.py --depth 2                   # Import blast radius (tsconfig / workspaces / go.mod)
 ae callgraph verify_token --depth 2             # Symbol-level callers/callees ([ast] or [heuristic])
-ae tests-for                                    # Minimal affected test files + suggested runner command
-ae run -- pytest -q                             # Compress logs 80–95% + auto-attach failing trace slices
-ae trace-pack --file err.log                    # Raw stacktrace -> exact in-repo failing function slices
+ae tests-for                                    # Minimal affected test files + suggested runner cmd
+ae run -- pytest -q                             # Compress logs 80–95% + auto-attach failing slices
+ae trace-pack --file err.log                    # Raw stacktrace -> exact in-repo failing slices
 ae diff-pack --base HEAD --budget-tokens 2500   # Budgeted diff + touched symbols + callers
+
+# Session Memory & Handoff
 ae checkpoint --note "Ready for review"         # Zero-friction checkpoint (CHECKPOINT.md)
 ae brief                                        # 1-call resume brief with live SHA drift check
-ae audit --limit 6                              # Read-only IDE transcript audit (repeat-read waste, USD cost, trend)
+ae handoff --summary "..." --next "..."         # Zero-reexploration HANDOFF.md
+```
+
+### Optional Hooks & Lean MCP Setup
+```bash
+# Auto-reindex on git commit/checkout/merge (worktree-aware; preserves existing hooks):
+python3 scripts/setup_hooks.py git /path/to/repo
+
+# Merge Claude Code or Gemini CLI hooks (safe hint-only PreToolUse by default; pass --auto-wrap to opt in):
+python3 scripts/setup_hooks.py runtime /path/to/repo --client claude --write
+python3 scripts/setup_hooks.py runtime /path/to/repo --client claude --auto-wrap --write
+
+# Print lean 7-tool MCP config (~622 schema tok vs ~3,274 for --profile full):
+python3 scripts/setup_hooks.py mcp-config --client claude --profile core
+python3 mcp/server.py --profile core --list-tools
 ```
 
 ---
 
-## Parser & Static Analysis Fidelity
+## Parser Fidelity & Safety Guarantees
 
-- **Python (`.py`, `.pyi`):** Full stdlib `ast` parsing for symbols (including decorators in line ranges), imports, calls, **decorators**, **base classes**, **module-level wiring**, and **DI/callback arguments** (e.g. `Depends(verify_token)`). Reported as `analysis_confidence: "ast"`.
-- **JS/TS/TSX/Go/Rust/Java/Kotlin/Swift/C/C++/Ruby:**
-  - **Zero-dependency default:** String/comment-aware brace matching + dynamic `import()` resolution + JSX component references + `@Decorator` & DI heuristics. Clearly labeled `analysis_confidence: "heuristic"` in `callgraph` and `tests-for` (always run the full test suite before final commit).
-  - **Optional full native AST:** Install `pip install tree-sitter-language-pack` (see [requirements.txt](requirements.txt)) and the indexer automatically upgrades both symbol and call extraction to real `tree-sitter` ASTs (`parser_backend: "tree-sitter"`).
+- **Python (`.py`, `.pyi`):** Full stdlib `ast` parsing (`analysis_confidence: "ast"`) including decorators, base classes, module-level wiring, and DI/callback arguments (`Depends(verify_token)`).
+- **JS/TS/TSX/Go/Rust/Java/Kotlin/Swift/C/C++/Ruby:** Zero-dependency default uses comment/string-aware brace matching + dynamic `import()` + JSX + `@Decorator` heuristics (`analysis_confidence: "heuristic"`). Install optional `pip install "agent-efficiency[ast]"` (`tree-sitter-language-pack`) to upgrade automatically to native `tree-sitter` ASTs.
+- **Zero code execution during indexing:** strictly static parsing with `PRAGMA trusted_schema=OFF`.
+- **Smart secret exclusion & code-safe redaction:** skips `.env*` (except `.example`/`.sample`/`.template`), private keys, `*.tfvars.json`, `*.tfstate*`, secret config files, binaries, nested `.gitignore` (`!` negation supported), and symlinks pointing to secrets — redacting hardcoded literals without corrupting code.
+- **Prompt-injection isolation & atomic locking:** repository snippets are framed inside `<untrusted_repo_data>`; cross-platform locks use `fcntl.flock` (POSIX) + `msvcrt.locking` (Windows) + `os.replace()`.
 
----
-
-## Verification & Safety
+## Verification
 
 ```bash
 python3 scripts/sync_shared.py --check
 python3 scripts/validate_skills.py
 python3 -m unittest discover -s tests -v
-python3 benchmarks/benchmark_efficiency.py --repo .
+python3 mcp/server.py --profile core --list-tools
+python3 benchmarks/benchmark_efficiency.py --repo . --format md
 ```
-
-- **Zero code execution during indexing:** strictly static parsing with `PRAGMA trusted_schema=OFF`.
-- **Smart secret exclusion & code-safe redaction:** skips `.env*` (except `.example`/`.sample`/`.template`), private keys (`*.pem`, `*.key`, `id_*`), `*.tfvars.json`, `*.tfstate*`, secret/credential config files, binaries, nested `.gitignore` (with `!` negation), and symlinks pointing to secrets — while keeping normal source code (`src/auth/credentials.py`) indexable and redacting hardcoded secret literals without corrupting code expressions.
-- **Prompt-injection isolation:** repository data is placed strictly in `<untrusted_repo_data>` blocks (and `user` role only in `prompt-cache-manager`).
-- **Cross-platform locking & atomic writes:** `fcntl.flock` (POSIX) + `msvcrt.locking` (Windows) + temp-file `os.replace()`.
 
 ## License
 

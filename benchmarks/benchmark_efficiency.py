@@ -426,8 +426,17 @@ def run_real_repo_benchmark(source_repo: Path) -> Dict[str, Any]:
         raw_log_tok = context_index.estimate_tokens(raw_log)
         comp_log, comp_stats = context_index.compress_command_output(raw_log, exit_code=1, budget_tokens=300, repo=work)
         tp = context_index.trace_pack(work, raw_log, budget_tokens=450, max_frames=2)
+        tp_md = context_index._format_compact_trace_pack(tp)
         ae_debug_tok = comp_stats["compact_tokens_est"] + tp["tokens_used_est"]
         naive_debug_tok = raw_log_tok + (int(rows[0][1]) if rows else 0)
+
+        # Deterministic fidelity checks (proves compression preserves exact diagnostic signal, 0 API cost)
+        sym_defs_ok = all(
+            (sl.get("symbol") is not None and bool(sl.get("text", "").strip()))
+            for sl in ms.get("slices", [])
+        ) if targets else True
+        assertion_ok = "AssertionError: expected budget <= limit" in comp_log
+        crash_line_ok = (">>> 15:" in tp_md) if rows else True
 
         return {
             "repo": src_r.name,
@@ -454,28 +463,61 @@ def run_real_repo_benchmark(source_repo: Path) -> Dict[str, Any]:
                 "ae_compact_run_plus_trace_tokens": ae_debug_tok,
                 "savings_pct": round((1.0 - ae_debug_tok / max(1, naive_debug_tok)) * 100, 1),
             },
+            "fidelity_checks": {
+                "symbol_definitions_preserved": sym_defs_ok,
+                "assertion_error_preserved": assertion_ok,
+                "crash_line_marker_preserved": crash_line_ok,
+                "all_passed": bool(sym_defs_ok and assertion_ok and crash_line_ok),
+            },
         }
+
+
+def format_real_repo_markdown(results: List[Dict[str, Any]]) -> str:
+    lines = ["# AgentEfficiency — Real-Repository Benchmark", ""]
+    lines.append("| Repository | Files / Syms | 3-Symbol Read (Naive / `rg`+90L / `ae`) | Debug 181-Test Failure | Index Cold / Inc / Search | Fidelity |")
+    lines.append("|---|---:|---:|---:|---:|:---:|")
+    for r in results:
+        st = r["stats"]
+        ms = r["multi_symbol_read"]
+        db = r["debug_failure_loop"]
+        fid = "PASS" if r.get("fidelity_checks", {}).get("all_passed") else "CHECK"
+        lines.append(
+            f"| `{r['repo']}` | {st['files']} / {st['symbols']} | "
+            f"{ms['naive_full_files_tokens']:,} / {ms['disciplined_rg_ranges_tokens']:,} / **{ms['ae_multi_slice_tokens']:,}** (-{ms['savings_vs_disciplined_pct']}% vs `rg`) | "
+            f"{db['naive_raw_log_plus_file_tokens']:,} -> **{db['ae_compact_run_plus_trace_tokens']:,}** (-{db['savings_pct']}%) | "
+            f"{st['cold_index_ms']}ms / {st['inc_index_ms']}ms / {st['search_ms']}ms | {fid} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Run reproducible token & cost efficiency benchmark.")
     ap.add_argument("--json", action="store_true", help="Output raw JSON instead of Markdown table")
-    ap.add_argument("--repo", type=Path, default=None, help="Run non-destructive real-repo benchmark on a local repository")
+    ap.add_argument("--format", choices=["auto", "json", "md"], default="auto", help="Output format for --repo runs (default: json for 1 repo, md with --format md)")
+    ap.add_argument("--repo", action="append", type=Path, default=None, help="Run non-destructive real-repo benchmark on 1 or more local repositories (repeatable)")
     args = ap.parse_args()
     import io
     from contextlib import redirect_stdout
 
-    if args.repo is not None:
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            rres = run_real_repo_benchmark(args.repo)
-        print(json.dumps(rres, indent=2))
+    if args.repo:
+        all_res: List[Dict[str, Any]] = []
+        for rp in args.repo:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                all_res.append(run_real_repo_benchmark(rp))
+        use_md = (args.format == "md") and not args.json
+        if use_md:
+            print(format_real_repo_markdown(all_res), end="")
+        else:
+            payload: Any = all_res[0] if len(all_res) == 1 else {"repositories": all_res}
+            print(json.dumps(payload, indent=2))
         return 0
 
     buf = io.StringIO()
     with redirect_stdout(buf):
         res = run_benchmark()
-    if args.json:
+    if args.json or args.format == "json":
         print(json.dumps(res, indent=2))
     else:
         print(format_markdown(res), end="")

@@ -1,0 +1,16 @@
+{
+  "name": "agent-efficiency-marketplace",
+  "owner": {
+    "name": "Jeager070"
+  },
+  "metadata": {
+    "description": "Zero-dependency token efficiency, log compression, session memory, and context-bloat auditing for AI coding agents."
+  },
+  "plugins": [
+    {
+      "name": "agent-efficiency",
+      "source": "./",
+      "description": "Core IDE efficiency bundle (local-context-index + adaptive-orchestration-handoff + ae CLI + doctor + audit)."
+    }
+  ]
+}
