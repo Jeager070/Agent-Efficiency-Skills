@@ -155,10 +155,17 @@ def run_init(
     if install_mcp:
         mcp_cfg = setup_hooks.generate_mcp_config(
             client=chosen[0] if chosen[0] in ("claude", "cursor", "gemini", "codex") else "generic",
-            server_path=mcp_target / "server.py",
             skills_dir=primary_skills_dir,
             profile=mcp_profile,
+            ae_bin=cli_target if install_cli else None,
         )
+        if not dry_run and "gemini" in chosen:
+            gemini_mcp_path = h / ".gemini" / "config" / "mcp_config.json"
+            setup_hooks.write_mcp_config(
+                gemini_mcp_path,
+                mcp_cfg["mcpServers"]["agent-efficiency"],
+            )
+            mcp_cfg["written_file"] = str(gemini_mcp_path)
 
     return {
         "dry_run": dry_run,

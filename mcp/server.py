@@ -495,6 +495,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = ap.parse_args(argv)
     if args.profile:
         _ACTIVE_PROFILE = args.profile
+    else:
+        env_prof = os.getenv("AGENT_EFFICIENCY_MCP_PROFILE", "").strip().lower()
+        if env_prof in TOOL_PROFILES:
+            _ACTIVE_PROFILE = env_prof
     active_tools = get_tools(_ACTIVE_PROFILE)
     if args.list_tools:
         schema_tok_est = max(1, (len(json.dumps(active_tools, separators=(",", ":"))) + 3) // 4)

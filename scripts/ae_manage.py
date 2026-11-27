@@ -46,6 +46,7 @@ def _mcp_config_paths(repo: Path, home: Path) -> List[Tuple[str, Path]]:
         ("~/.claude.json", home / ".claude.json"),
         ("~/.claude/settings.json", home / ".claude" / "settings.json"),
         ("~/.gemini/settings.json", home / ".gemini" / "settings.json"),
+        ("~/.gemini/config/mcp_config.json", home / ".gemini" / "config" / "mcp_config.json"),
         ("~/.cursor/mcp.json", home / ".cursor" / "mcp.json"),
         ("~/.codex/mcp.json", home / ".codex" / "mcp.json"),
     ]
@@ -83,7 +84,13 @@ def _resolve_git_hooks_dir(repo: Path) -> Optional[Path]:
 
 def _is_ae_hook_group(entry: Any) -> bool:
     raw = json.dumps(entry, sort_keys=True)
-    return "agent-efficiency-" in raw or "agent_state.py" in raw or "context_index.py" in raw or "pretool_hook.py" in raw
+    return (
+        "agent-efficiency-" in raw
+        or "agent_state.py" in raw
+        or "context_index.py" in raw
+        or "pretool_hook.py" in raw
+        or "ae_gate.py" in raw
+    )
 
 
 def _strip_rules_block(text: str) -> str:
@@ -145,9 +152,10 @@ def collect_install_status(repo: Optional[Path] = None, *, home: Optional[Path] 
                 pass
 
     runtime_hooks: List[Dict[str, Any]] = []
-    for client_lbl, cfg_p in (
-        ("claude", repo_r / ".claude" / "settings.local.json"),
-        ("gemini", repo_r / ".gemini" / "settings.json"),
+    for client_lbl, cfg_p, disp_file in (
+        ("claude", repo_r / ".claude" / "settings.local.json", ".claude/settings.local.json"),
+        ("gemini", repo_r / ".gemini" / "settings.json", ".gemini/settings.json"),
+        ("gemini-global", home_r / ".gemini" / "config" / "hooks.json", "~/.gemini/config/hooks.json"),
     ):
         if not cfg_p.is_file():
             continue
@@ -171,11 +179,16 @@ def collect_install_status(repo: Optional[Path] = None, *, home: Optional[Path] 
                 if ev_name == "SessionStart":
                     session_start_mode = "session-start (ae resume)" if "session-start" in blob else "brief"
                 if ev_name in ("PreToolUse", "BeforeTool"):
-                    pretool_mode = "rewrite (--auto-wrap)" if "--mode rewrite" in blob else "hint"
+                    if "ae_gate.py" in blob:
+                        pretool_mode = "enforce (ae_gate)"
+                    elif "--mode rewrite" in blob:
+                        pretool_mode = "rewrite (--auto-wrap)"
+                    else:
+                        pretool_mode = "hint"
         if ae_events:
             runtime_hooks.append({
                 "client": client_lbl,
-                "file": cfg_p.relative_to(repo_r).as_posix(),
+                "file": disp_file,
                 "events": ae_events,
                 "session_start_target": session_start_mode,
                 "pretool_mode": pretool_mode,
@@ -382,7 +395,11 @@ def run_uninstall(
 
     # 3. Runtime hooks (Claude + Gemini) & Git hooks
     if remove_hooks:
-        for cfg_p in (repo_r / ".claude" / "settings.local.json", repo_r / ".gemini" / "settings.json"):
+        for cfg_p in (
+            repo_r / ".claude" / "settings.local.json",
+            repo_r / ".gemini" / "settings.json",
+            home_r / ".gemini" / "config" / "hooks.json",
+        ):
             if not cfg_p.is_file() or cfg_p.is_symlink():
                 continue
             try:

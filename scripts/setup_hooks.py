@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -234,7 +235,13 @@ def generate_runtime_hooks(
 
 def _is_ae_hook_group(entry: Any) -> bool:
     raw = json.dumps(entry, sort_keys=True)
-    return "agent-efficiency-" in raw or "agent_state.py" in raw or "context_index.py" in raw or "pretool_hook.py" in raw
+    return (
+        "agent-efficiency-" in raw
+        or "agent_state.py" in raw
+        or "context_index.py" in raw
+        or "pretool_hook.py" in raw
+        or "ae_gate.py" in raw
+    )
 
 
 def merge_runtime_hooks(existing: Dict[str, Any], new_hooks: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Any]:
@@ -259,11 +266,22 @@ def generate_mcp_config(
     server_path: Optional[Path] = None,
     skills_dir: Optional[Path] = None,
     profile: str = "core",
+    ae_bin: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    srv = server_path.expanduser().resolve() if server_path else (INSTALLED_MCP_DEFAULT if INSTALLED_MCP_DEFAULT.is_file() else MCP_SERVER)
-    args = [str(srv), "--profile", profile]
+    if server_path is not None:
+        srv = server_path.expanduser().resolve()
+        cmd = sys.executable
+        args = [str(srv), "--profile", profile]
+    else:
+        if ae_bin is not None:
+            resolved_ae = ae_bin.expanduser().resolve()
+        else:
+            found_ae = shutil.which("ae")
+            resolved_ae = Path(found_ae).resolve() if found_ae else (Path.home() / ".local" / "bin" / "ae").expanduser().resolve()
+        cmd = str(resolved_ae)
+        args = ["mcp", "--profile", profile]
     entry: Dict[str, Any] = {
-        "command": sys.executable,
+        "command": cmd,
         "args": args,
     }
     if skills_dir is not None:
@@ -275,6 +293,58 @@ def generate_mcp_config(
             "agent-efficiency": entry,
         },
     }
+
+
+def write_mcp_config(
+    target_path: Path,
+    server_entry: Dict[str, Any],
+    *,
+    server_name: str = "agent-efficiency",
+) -> Dict[str, Any]:
+    """Idempotently merge `server_name` into `target_path` without disturbing other `mcpServers`."""
+    data: Dict[str, Any] = {}
+    if target_path.is_file() and not target_path.is_symlink():
+        try:
+            loaded = json.loads(target_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception:
+            data = {}
+    servers = data.get("mcpServers")
+    if not isinstance(servers, dict):
+        servers = {}
+        data["mcpServers"] = servers
+    servers[server_name] = server_entry
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    target_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return data
+
+
+def remove_mcp_config(target_path: Path, *, server_name: str = "agent-efficiency") -> bool:
+    """Idempotently remove AgentEfficiency entry from `target_path` while preserving other servers."""
+    if not target_path.is_file() or target_path.is_symlink():
+        return False
+    try:
+        data = json.loads(target_path.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return False
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    if not isinstance(servers, dict):
+        return False
+    removed = False
+    for k in list(servers.keys()):
+        if k == server_name or str(k).lower() in ("agent-efficiency", "agentefficiency", "ae"):
+            del servers[k]
+            removed = True
+    if not removed:
+        return False
+    if not servers:
+        data.pop("mcpServers", None)
+    if data:
+        target_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    else:
+        target_path.unlink()
+    return True
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

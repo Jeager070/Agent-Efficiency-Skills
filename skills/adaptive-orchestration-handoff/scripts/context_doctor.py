@@ -392,6 +392,7 @@ def _scan_mcp_overhead(repo: Path, home: Path, include_global: bool) -> Dict[str
             ("~/.claude.json", home / ".claude.json"),
             ("~/.claude/settings.json", home / ".claude" / "settings.json"),
             ("~/.gemini/settings.json", home / ".gemini" / "settings.json"),
+            ("~/.gemini/config/mcp_config.json", home / ".gemini" / "config" / "mcp_config.json"),
             ("~/.cursor/mcp.json", home / ".cursor" / "mcp.json"),
             ("~/.codex/mcp.json", home / ".codex" / "mcp.json"),
         ])

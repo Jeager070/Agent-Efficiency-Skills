@@ -78,11 +78,27 @@ def _resolve_scripts_dir(required_file: Optional[str] = None) -> Optional[Path]:
     return None
 
 
+def _resolve_mcp_dir() -> Optional[Path]:
+    here = Path(__file__).resolve()
+    parent_root = here.parents[1] if len(here.parents) > 1 else here.parent
+    cands = (
+        here.parent.parent / "mcp",
+        parent_root / "mcp",
+        parent_root / "agent_efficiency" / "_bundle" / "mcp",
+        Path.home() / ".agent-efficiency" / "mcp",
+    )
+    for cand in cands:
+        if (cand / "server.py").is_file():
+            return cand
+    return None
+
+
 def _usage() -> str:
     return (
         f"ae {AE_VERSION} — AgentEfficiency CLI (defaults <repo> to cwd; override with `-C <dir>`)\n\n"
         "Onboarding, Diagnostics & Telemetry:\n"
         "  ae init [--hooks] [--auto-wrap] [--mcp] 1-command IDE setup (auto-detects clients)\n"
+        "  ae mcp [--profile core|ide|full]        Run built-in MCP stdio server (default: core)\n"
         "  ae install-status [--format card|json]  Show active skills, rules, hooks & MCP setup\n"
         "  ae uninstall [--dry-run] [--purge-repo-state]  Cleanly remove rules, hooks, skills & CLI\n"
         "  ae audit [--limit 6 --format card]      Visual IDE transcript audit (waste, $, trend)\n"
@@ -218,6 +234,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     cmd, tail = rest[0], rest[1:]
+
+    if cmd == "mcp":
+        mcp_dir = _resolve_mcp_dir()
+        if mcp_dir is None:
+            raise SystemExit("MCP server.py not found. Re-run `ae init` or install the full AgentEfficiency package.")
+        if not os.getenv("AGENT_EFFICIENCY_SKILLS_DIR"):
+            try:
+                os.environ["AGENT_EFFICIENCY_SKILLS_DIR"] = str(_resolve_skills_dir())
+            except SystemExit:
+                pass
+        if not os.getenv("AGENT_EFFICIENCY_MCP_PROFILE") and not _has_flag(tail, "--profile"):
+            os.environ["AGENT_EFFICIENCY_MCP_PROFILE"] = "core"
+        if str(mcp_dir) not in sys.path:
+            sys.path.insert(0, str(mcp_dir))
+        import server  # type: ignore[import-not-found]
+        return int(server.main(tail))
 
     if cmd == "init":
         sdir = _resolve_scripts_dir("ae_init.py")
