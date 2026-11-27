@@ -21,6 +21,7 @@ from _ae_core import (  # noqa: E402, F401
     DEFAULT_TIER_PRICES,
     atomic_write_json,
     atomic_write_text,
+    configure_utf8_stdio,
     ensure_git_info_exclude,
     estimate_tokens,
     file_lock,
@@ -229,20 +230,27 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--summary", default="")
     p.add_argument("--hook-format", choices=["none", "gemini", "claude"], default="none")
 
-    p = sub.add_parser("audit-sessions", help="Analyze local IDE transcripts (Antigravity/Claude/Codex/Gemini) for repeat-read waste, USD cost & trends")
-    p.add_argument("--source", choices=["auto", "antigravity", "claude", "codex", "gemini", "path"], default="auto")
+    p = sub.add_parser("audit-sessions", help="Analyze local IDE transcripts for repeat-read waste, USD cost & trends")
+    p.add_argument("--source", choices=["auto", "antigravity", "claude", "codex", "gemini", "cursor", "opencode", "cline", "path"], default="auto")
     p.add_argument("--path", type=Path, default=None)
     p.add_argument("--limit", type=int, default=6)
     p.add_argument("--compare-window", type=int, default=None)
-    p.add_argument("--format", choices=["compact", "json"], default="compact")
+    p.add_argument("--format", choices=["compact", "card", "json"], default="compact")
     return ap
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    configure_utf8_stdio()
     args = _build_parser().parse_args(argv)
     if args.subcmd == "audit-sessions":
         rep = audit_sessions(source=args.source, explicit_path=args.path, limit=args.limit, compare_window=args.compare_window)
-        print(format_compact_audit(rep) if args.format == "compact" else json.dumps(rep, indent=2, ensure_ascii=False))
+        if args.format == "json":
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        elif args.format == "card":
+            from transcript_audit import format_card_audit
+            print(format_card_audit(rep))
+        else:
+            print(format_compact_audit(rep))
         return 0
     repo = args.repo.resolve()
     if args.subcmd in ("list", "status", "brief", "decisions", "metrics", "session-start"):

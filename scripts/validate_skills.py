@@ -107,7 +107,7 @@ def validate_skill(skill_dir: Path) -> Dict[str, Any]:
             src = py.read_text(encoding="utf-8")
             if 'if __name__ == "__main__"' in src or "if __name__=='__main__'" in src:
                 try:
-                    r = subprocess.run([sys.executable, str(py), "--help"], capture_output=True, text=True, timeout=5)
+                    r = subprocess.run([sys.executable, str(py), "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
                 except subprocess.TimeoutExpired:
                     errors.append(f"{py.name} --help timed out after 5s")
                     continue

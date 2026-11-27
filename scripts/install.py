@@ -198,6 +198,9 @@ def install_skills(
             cli_code = CLI_SRC.read_text(encoding="utf-8").replace('_BAKED_SKILLS_DIR = ""', f"_BAKED_SKILLS_DIR = {str(target_dir)!r}", 1)
             cli_dst.write_text(cli_code, encoding="utf-8")
             cli_dst.chmod(0o755)
+            if os.name == "nt":
+                cmd_shim = cli_dst.with_suffix(".cmd")
+                cmd_shim.write_text(f'@echo off\r\n"{sys.executable}" "%~dp0{cli_dst.name}" %*\r\n', encoding="utf-8")
         cli_installed = str(cli_dst)
         actions.append({"skill": "ae-cli", "action": f"{'would_' if dry_run else ''}install_cli", "target": cli_installed})
         # Also install standalone pretool_hook.py alongside CLI so runtime hooks work even if source repo moves

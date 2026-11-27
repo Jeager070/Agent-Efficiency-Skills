@@ -213,6 +213,13 @@ def format_init_summary(res: Dict[str, Any]) -> str:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     ap = argparse.ArgumentParser(description="1-command AgentEfficiency setup: auto-detect IDEs, install skills/CLI/rules, optional hooks & lean MCP.")
     ap.add_argument("repo", nargs="?", type=Path, default=Path.cwd(), help="Target repository directory (defaults to cwd)")
     ap.add_argument("--runtime", action="append", default=None, help="Explicit runtime(s) (comma-separated or repeatable): claude,gemini,codex,cursor,opencode,windsurf,copilot,agents,all")

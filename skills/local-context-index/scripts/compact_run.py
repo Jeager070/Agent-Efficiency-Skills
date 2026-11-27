@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -19,7 +20,7 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-from _ae_core import atomic_write_text, estimate_tokens, is_within, record_saving, redact_secrets, sanitize_inline  # noqa: E402
+from _ae_core import atomic_write_text, configure_utf8_stdio, estimate_tokens, is_within, record_saving, redact_secrets, sanitize_inline  # noqa: E402
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
 _PY_FAIL_HDR_RE = re.compile(r"^(?:={3,}|-{3,}|FAIL:|ERROR:|FAILED |E\s+|AssertionError|Traceback \(most recent)")
@@ -192,6 +193,7 @@ def run_compact(
     t0 = time.perf_counter()
     timed_out = False
     try:
+        child_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
         proc = subprocess.run(
             cmd,
             cwd=str(repo_r),
@@ -199,7 +201,9 @@ def run_compact(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            encoding="utf-8",
             errors="replace",
+            env=child_env,
             timeout=timeout,
         )
         exit_code = proc.returncode
@@ -247,6 +251,7 @@ def run_compact(
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    configure_utf8_stdio()
     ap = argparse.ArgumentParser(description="Run a command and compress verbose test/build logs to a strict token budget.")
     ap.add_argument("repo", type=Path)
     ap.add_argument("--budget-tokens", type=int, default=800)

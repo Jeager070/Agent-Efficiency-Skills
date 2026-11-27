@@ -233,7 +233,7 @@ class TestAuditRegressionsContextIndex(unittest.TestCase):
 
             # 8 parallel --force index writers MUST all succeed cleanly with .index.lock!
             script = str(ROOT / "skills/local-context-index/scripts/context_index.py")
-            procs = [subprocess.Popen([sys.executable, script, "index", str(repo), "--force"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(8)]
+            procs = [subprocess.Popen([sys.executable, script, "index", str(repo), "--force"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace") for _ in range(8)]
             for p in procs:
                 out, err = p.communicate(timeout=30)
                 self.assertEqual(p.returncode, 0, f"Concurrent --force failed: {err or out}")

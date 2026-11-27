@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -23,6 +24,17 @@ try:
     import msvcrt
 except ImportError:  # pragma: no cover (POSIX)
     msvcrt = None  # type: ignore[assignment]
+
+
+def configure_utf8_stdio() -> None:
+    """Reconfigure stdout/stderr to UTF-8 on Windows/narrow locales so Unicode CLI output never crashes."""
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
 
 
 def estimate_tokens(text: str) -> int:
@@ -80,9 +92,12 @@ def file_lock(lock_path: Path, timeout_s: float = 10.0) -> Iterator[None]:
         raise SystemExit(f"Refusing to follow symlinked lock file: {lock_path.name}")
     fh = lock_path.open("a+b")
     try:
-        if fh.tell() == 0:
-            fh.write(b"\0")
-            fh.flush()
+        try:
+            if os.fstat(fh.fileno()).st_size == 0:
+                fh.write(b"\0")
+                fh.flush()
+        except OSError:
+            pass
         if fcntl is not None:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
         elif msvcrt is not None:
@@ -107,7 +122,14 @@ def atomic_write_text(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
-        os.replace(tmp_name, path)
+        for attempt in range(6):
+            try:
+                os.replace(tmp_name, path)
+                break
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
     except Exception:
         try:
             os.unlink(tmp_name)
@@ -126,6 +148,8 @@ def git_cmd(repo: Path, args: Sequence[str], timeout: int = 4) -> subprocess.Com
         cwd=str(repo),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
     )
 

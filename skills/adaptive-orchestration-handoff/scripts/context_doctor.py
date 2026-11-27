@@ -22,7 +22,7 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-from _ae_core import estimate_tokens, find_secret_leak_lines, sanitize_inline  # noqa: E402
+from _ae_core import configure_utf8_stdio, estimate_tokens, find_secret_leak_lines, sanitize_inline  # noqa: E402
 
 # Cache-buster patterns (same core detectors as prompt_cache.py, zero cross-skill import required)
 _CACHE_BUSTER_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
@@ -514,6 +514,7 @@ def format_doctor_compact(rep: Dict[str, Any]) -> str:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    configure_utf8_stdio()
     ap = argparse.ArgumentParser(description="Audit always-on context bloat, MCP schema tax, cache-busters, secrets & repo readiness.")
     ap.add_argument("repo", nargs="?", type=Path, default=Path.cwd())
     ap.add_argument("--repo-only", action="store_true", help="Inspect only repository-local files (skip ~/.claude, ~/.gemini, etc.)")

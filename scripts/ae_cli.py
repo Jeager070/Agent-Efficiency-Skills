@@ -175,7 +175,18 @@ def _run_savings_cmd(tail: Sequence[str], orch_dir: str) -> int:
     return 0
 
 
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    _configure_utf8_stdio()
     raw = list(sys.argv[1:] if argv is None else argv)
     repo, explicit_repo, rest = _split_global_flags(raw)
     if not rest or rest[0] in ("-h", "--help", "help"):

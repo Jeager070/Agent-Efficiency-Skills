@@ -20,7 +20,7 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-from _ae_core import estimate_tokens, parse_provider_usage, redact_secrets, sanitize_inline  # noqa: E402
+from _ae_core import configure_utf8_stdio, estimate_tokens, parse_provider_usage, redact_secrets, sanitize_inline  # noqa: E402
 
 _HOME = Path.home()
 _DISCOVERY_SPECS: Dict[str, List[Tuple[Path, str]]] = {
@@ -765,6 +765,7 @@ def format_card_audit(report: Dict[str, Any]) -> str:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    configure_utf8_stdio()
     ap = argparse.ArgumentParser(description="Analyze local IDE agent transcripts for token waste, repeat reads, USD cost & trends.")
     ap.add_argument(
         "--source",

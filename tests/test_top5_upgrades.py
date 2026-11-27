@@ -324,29 +324,32 @@ class TestTop5Upgrades(unittest.TestCase):
             # Execute standalone installed `ae` CLI directly from repo cwd!
             env = {**os.environ}
             env.pop("AGENT_EFFICIENCY_SKILLS_DIR", None)
-            r_idx = subprocess.run([str(cli_bin), "index"], cwd=repo, capture_output=True, text=True, check=True, env=env)
+            ae_cmd = [sys.executable, str(cli_bin)] if os.name == "nt" else [str(cli_bin)]
+            if os.name == "nt":
+                self.assertTrue(cli_bin.with_suffix(".cmd").is_file())
+            r_idx = subprocess.run([*ae_cmd, "index"], cwd=repo, capture_output=True, text=True, encoding="utf-8", check=True, env=env)
             self.assertEqual(json.loads(r_idx.stdout)["indexed"], 2)
 
-            r_srch = subprocess.run([str(cli_bin), "search", "token refresh"], cwd=repo, capture_output=True, text=True, check=True, env=env)
+            r_srch = subprocess.run([*ae_cmd, "search", "token refresh"], cwd=repo, capture_output=True, text=True, encoding="utf-8", check=True, env=env)
             self.assertIn("app.py", r_srch.stdout)
 
-            r_sl = subprocess.run([str(cli_bin), "slice", "app.py:refreshAccessToken", "app.py:verifyToken", "--max-tokens", "300"], cwd=repo, capture_output=True, text=True, check=True, env=env)
+            r_sl = subprocess.run([*ae_cmd, "slice", "app.py:refreshAccessToken", "app.py:verifyToken", "--max-tokens", "300"], cwd=repo, capture_output=True, text=True, encoding="utf-8", check=True, env=env)
             self.assertIn("Multi-Slice", r_sl.stdout)
             self.assertIn("refreshAccessToken", r_sl.stdout)
             self.assertIn("verifyToken", r_sl.stdout)
 
-            r_tf = subprocess.run([str(cli_bin), "tests-for", "app.py"], cwd=repo, capture_output=True, text=True, check=True, env=env)
+            r_tf = subprocess.run([*ae_cmd, "tests-for", "app.py"], cwd=repo, capture_output=True, text=True, encoding="utf-8", check=True, env=env)
             self.assertIn("test_app.py", r_tf.stdout)
 
-            r_run = subprocess.run([str(cli_bin), "run", "--", sys.executable, "-c", "print('OK 1 passed')"], cwd=repo, capture_output=True, text=True, check=True, env=env)
+            r_run = subprocess.run([*ae_cmd, "run", "--", sys.executable, "-c", "print('OK 1 passed')"], cwd=repo, capture_output=True, text=True, encoding="utf-8", check=True, env=env)
             self.assertIn("exit 0", r_run.stdout)
 
             # Verify `-C` flag works from outside repo
-            r_st = subprocess.run([str(cli_bin), "-C", str(repo), "status"], cwd=base, capture_output=True, text=True, check=True, env=env)
+            r_st = subprocess.run([*ae_cmd, "-C", str(repo), "status"], cwd=base, capture_output=True, text=True, encoding="utf-8", check=True, env=env)
             self.assertEqual(json.loads(r_st.stdout)["schema_version"], 5)
 
             # Verify `ae rules-snippet` outputs marker-wrapped workflow rules
-            r_rules = subprocess.run([str(cli_bin), "rules-snippet"], cwd=base, capture_output=True, text=True, check=True, env=env)
+            r_rules = subprocess.run([*ae_cmd, "rules-snippet"], cwd=base, capture_output=True, text=True, encoding="utf-8", check=True, env=env)
             self.assertIn("<!-- agent-efficiency:start -->", r_rules.stdout)
             self.assertIn("ae run --", r_rules.stdout)
 

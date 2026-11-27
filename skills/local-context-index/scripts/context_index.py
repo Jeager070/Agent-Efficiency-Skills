@@ -12,7 +12,7 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-from _ae_core import estimate_tokens, normalize_rel_path, redact_secrets  # noqa: E402, F401
+from _ae_core import configure_utf8_stdio, estimate_tokens, normalize_rel_path, redact_secrets  # noqa: E402, F401
 from compact_run import compress_command_output, run_compact  # noqa: E402, F401
 from idx_db import SCHEMA_VERSION, assert_not_symlink_artifact, build_project_map, db_open, status  # noqa: E402, F401
 from idx_ignore import DEFAULT_MAP_BUDGET_TOKENS, is_ignored, load_gitignore_rules, load_repo_config  # noqa: E402, F401
@@ -178,6 +178,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    configure_utf8_stdio()
     args = _build_parser().parse_args(argv)
     repo = args.repo.resolve()
 

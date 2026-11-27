@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
 import stat
@@ -36,6 +37,13 @@ def _resolve_scripts(skills_dir: Optional[Path] = None) -> Tuple[Path, Path]:
     return INDEX_SCRIPT, STATE_SCRIPT
 
 
+def _shell_quote(value: str) -> str:
+    """Quote a command token for the active OS shell (`cmd.exe` on Windows, POSIX sh elsewhere)."""
+    if os.name == "nt":
+        return subprocess.list2cmdline([value])
+    return shlex.quote(value)
+
+
 def _resolve_git_hooks_dir(repo: Path) -> Path:
     """Resolve hooks directory supporting standard repos, Git worktrees, submodules, and core.hooksPath."""
     try:
@@ -44,6 +52,8 @@ def _resolve_git_hooks_dir(repo: Path) -> Path:
             cwd=str(repo),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=4,
         )
         if r.returncode == 0 and r.stdout.strip():
@@ -144,14 +154,14 @@ def generate_runtime_hooks(
         if pretool_script is not None
         else (INSTALLED_PRETOOL_DEFAULT if INSTALLED_PRETOOL_DEFAULT.is_file() else PRETOOL_SCRIPT)
     )
-    py = shlex.quote(sys.executable)
+    py = _shell_quote(sys.executable)
     pt_mode = "rewrite" if auto_wrap else "hint"
 
     if client == "claude":
-        brief_cmd = f"{py} {shlex.quote(str(st_script))} brief {shlex.quote(str(repo_r))}"
-        index_cmd = f"{py} {shlex.quote(str(idx_script))} index {shlex.quote(str(repo_r))} --hook-format claude"
-        cp_cmd = f"{py} {shlex.quote(str(st_script))} checkpoint {shlex.quote(str(repo_r))} --hook-format claude"
-        pretool_cmd = f"{py} {shlex.quote(str(pt_script))} --client claude --mode {pt_mode} --repo {shlex.quote(str(repo_r))} --index-script {shlex.quote(str(idx_script))}"
+        brief_cmd = f"{py} {_shell_quote(str(st_script))} brief {_shell_quote(str(repo_r))}"
+        index_cmd = f"{py} {_shell_quote(str(idx_script))} index {_shell_quote(str(repo_r))} --hook-format claude"
+        cp_cmd = f"{py} {_shell_quote(str(st_script))} checkpoint {_shell_quote(str(repo_r))} --hook-format claude"
+        pretool_cmd = f"{py} {_shell_quote(str(pt_script))} --client claude --mode {pt_mode} --repo {_shell_quote(str(repo_r))} --index-script {_shell_quote(str(idx_script))}"
         hooks_map: Dict[str, List[Dict[str, Any]]] = {
             "SessionStart": [{"hooks": [{"type": "command", "command": brief_cmd}]}],
             "PostToolUse": [
@@ -169,10 +179,10 @@ def generate_runtime_hooks(
             "config": {"hooks": hooks_map},
         }
     # Official Gemini CLI hook schema (nested matcher + hooks[] + strict JSON stdout protocol!)
-    brief_cmd = f"{py} {shlex.quote(str(st_script))} brief {shlex.quote(str(repo_r))} --format gemini-hook"
-    index_cmd = f"{py} {shlex.quote(str(idx_script))} index {shlex.quote(str(repo_r))} --hook-format gemini"
-    cp_cmd = f"{py} {shlex.quote(str(st_script))} checkpoint {shlex.quote(str(repo_r))} --hook-format gemini"
-    pretool_cmd = f"{py} {shlex.quote(str(pt_script))} --client gemini --mode {pt_mode} --repo {shlex.quote(str(repo_r))} --index-script {shlex.quote(str(idx_script))}"
+    brief_cmd = f"{py} {_shell_quote(str(st_script))} brief {_shell_quote(str(repo_r))} --format gemini-hook"
+    index_cmd = f"{py} {_shell_quote(str(idx_script))} index {_shell_quote(str(repo_r))} --hook-format gemini"
+    cp_cmd = f"{py} {_shell_quote(str(st_script))} checkpoint {_shell_quote(str(repo_r))} --hook-format gemini"
+    pretool_cmd = f"{py} {_shell_quote(str(pt_script))} --client gemini --mode {pt_mode} --repo {_shell_quote(str(repo_r))} --index-script {_shell_quote(str(idx_script))}"
     g_hooks: Dict[str, List[Dict[str, Any]]] = {
         "SessionStart": [
             {

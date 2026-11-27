@@ -303,6 +303,13 @@ def process_hook_event(
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     ap = argparse.ArgumentParser(description="AgentEfficiency PreToolUse/BeforeTool hook (hint by default; opt-in --mode rewrite for simple test/build commands).")
     ap.add_argument("--client", choices=["claude", "gemini"], default="claude")
     ap.add_argument("--mode", choices=["hint", "rewrite"], default="hint", help="hint (default, never mutates commands) or rewrite (opt-in auto-wrap for simple pipe-free test/build commands)")

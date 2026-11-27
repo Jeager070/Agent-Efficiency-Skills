@@ -76,7 +76,7 @@ class TestSchlagerUpgrades(unittest.TestCase):
                 # CLI `ae savings --statusline` works end-to-end
                 r_cli = subprocess.run(
                     [sys.executable, str(ROOT / "scripts" / "ae_cli.py"), "savings", "--statusline"],
-                    capture_output=True, text=True, check=True, env={**os.environ, "AGENT_EFFICIENCY_SAVINGS_FILE": str(sfile)},
+                    capture_output=True, text=True, encoding="utf-8", check=True, env={**os.environ, "AGENT_EFFICIENCY_SAVINGS_FILE": str(sfile)},
                 )
                 self.assertIn("saved / 7d", r_cli.stdout)
             finally:
@@ -285,7 +285,7 @@ class TestSchlagerUpgrades(unittest.TestCase):
             # `ae audit` CLI defaults to visual card format
             r_cli = subprocess.run(
                 [sys.executable, str(ROOT / "scripts" / "ae_cli.py"), "audit", "--source", "path", "--path", str(log_dir)],
-                capture_output=True, text=True, check=True,
+                capture_output=True, text=True, encoding="utf-8", check=True,
             )
             self.assertIn("┌──", r_cli.stdout)
             self.assertIn("AgentEfficiency Session Audit", r_cli.stdout)
