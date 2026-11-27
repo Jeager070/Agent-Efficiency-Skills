@@ -338,8 +338,16 @@ def extract_calls(text: str, lang: str, syms: Sequence[SymbolRow]) -> List[CallR
 CODE_EXTS: Set[str] = {
     ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts",
     ".java", ".kt", ".kts", ".go", ".rs", ".c", ".h", ".cpp", ".hpp", ".cc", ".hh",
+    ".cxx", ".hxx", ".inl", ".ipp", ".ixx", ".cppm", ".m", ".mm", ".cu", ".cuh",
+    ".glsl", ".vert", ".frag", ".comp", ".geom", ".tesc", ".tese", ".hlsl", ".hlsli", ".wgsl", ".metal",
     ".cs", ".php", ".rb", ".swift", ".scala",
     ".vue", ".svelte", ".astro", ".dart", ".zig", ".lua", ".ex", ".exs", ".sol", ".groovy",
+}
+
+_C_LIKE_LANGS: Set[str] = {
+    "java", "kt", "kts", "cs", "swift", "cpp", "cxx", "cc", "c", "h", "hpp", "hxx", "hh",
+    "inl", "ipp", "ixx", "cppm", "m", "mm", "cu", "cuh", "php", "scala", "dart", "sol", "groovy",
+    "glsl", "vert", "frag", "comp", "geom", "tesc", "tese", "hlsl", "hlsli", "wgsl", "metal",
 }
 
 _JS_TS_SYM: Tuple[Tuple[str, re.Pattern[str]], ...] = (
@@ -373,7 +381,13 @@ _C_LIKE_SYM = (
     ("class", re.compile(r"^\s*(?:public|private|protected|internal|final|abstract|sealed|data|open|static|\s)*(?:class|interface|struct|enum|protocol|record|actor)\s+([A-Za-z_]\w*)")),
     ("function", re.compile(r"^\s*(?:(?:public|private|protected|internal|static|final|override|virtual|inline|extern|async|suspend|fun|func|def|fn)\s+)*[A-Za-z_][\w<>,\[\]*&?:]*\s+([A-Za-z_]\w*)\s*\([^;]*\)\s*(?:->\s*[^\{]+)?\s*\{")),
 )
+_C_LIKE_TYPE_RE = _C_LIKE_SYM[0][1]
+_C_FUNC_HEAD_RE = re.compile(
+    r"^\s*(?:[^=;\n{}()]+?\s+)?([A-Za-z_~]\w*(?:::[A-Za-z_~]\w*)*)\s*\("
+)
 _CTRL_KW = {"if", "for", "foreach", "while", "switch", "catch", "return", "else", "synchronized", "using", "lock", "try", "do", "new", "throw", "case"}
+_C_NON_FUNC_KW = _CTRL_KW | {"static_assert", "decltype", "sizeof", "alignof", "typeof", "defined", "layout"}
+_CMAKE_SYM_RE = re.compile(r"^\s*(function|macro)\s*\(\s*([A-Za-z_][\w-]*)", re.IGNORECASE)
 _MD_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*#*$")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 _JSON_RE, _YAML_RE, _TOML_RE = re.compile(r'^  "([^"]+)":'), re.compile(r"^([A-Za-z0-9_.-]+)\s*:"), re.compile(r"^\[([^\]]+)\]")
@@ -451,7 +465,7 @@ def _brace_end(lines: List[str], start_idx: int) -> int:
     in_block_comment = False
     quote: Optional[str] = None
 
-    for idx in range(start_idx, min(len(lines), start_idx + 500)):
+    for idx in range(start_idx, min(len(lines), start_idx + 2000)):
         line = lines[idx]
         i = 0
         n = len(line)
@@ -508,7 +522,7 @@ def _brace_end(lines: List[str], start_idx: int) -> int:
 
 def _ruby_end(lines: List[str], start_idx: int) -> int:
     depth = 0
-    for idx in range(start_idx, min(len(lines), start_idx + 500)):
+    for idx in range(start_idx, min(len(lines), start_idx + 2000)):
         stripped = lines[idx].strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -619,6 +633,113 @@ def _extract_rust(lines: List[str]) -> Tuple[List[SymbolRow], List[Tuple[str, st
     return syms, imports
 
 
+def _find_c_func_body(lines: Sequence[str], start_idx: int, paren_col: int) -> Optional[Tuple[int, int]]:
+    """Scan up to 8 header lines from `(` to find matching `)` followed by `{` (rejecting `;` declarations/calls)."""
+    p_depth = 0
+    seen_close = False
+    limit = min(len(lines), start_idx + 8)
+    for lidx in range(start_idx, limit):
+        ln = lines[lidx]
+        if lidx > start_idx and ln.lstrip().startswith("#"):
+            return None
+        col0 = paren_col if lidx == start_idx else 0
+        sub = ln[col0:]
+        if not seen_close:
+            for j, ch in enumerate(sub):
+                if ch == "/" and j + 1 < len(sub) and sub[j + 1] == "/":
+                    break
+                if ch == "(":
+                    p_depth += 1
+                elif ch == ")":
+                    p_depth -= 1
+                    if p_depth == 0:
+                        seen_close = True
+                        tail = sub[j + 1 :].split("//", 1)[0]
+                        if ";" in tail and ("{" not in tail or tail.index(";") < tail.index("{")):
+                            return None
+                        if "{" in tail:
+                            return lidx, lidx
+                        break
+        else:
+            code = sub.split("//", 1)[0]
+            if ";" in code and ("{" not in code or code.index(";") < code.index("{")):
+                return None
+            if "{" in code:
+                return lidx, lidx
+    return None
+
+
+def _extract_c_like(lines: List[str]) -> Tuple[List[SymbolRow], List[Tuple[str, str]]]:
+    """Extract classes/structs/methods/functions (single- and multi-line) + `#include`/`import`/`using` edges."""
+    syms: List[SymbolRow] = []
+    imports: List[Tuple[str, str]] = []
+    in_blk_comment = False
+    skip_until = -1
+
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if in_blk_comment:
+            if "*/" in stripped:
+                in_blk_comment = False
+            continue
+        if stripped.startswith("/*"):
+            if "*/" not in stripped[2:]:
+                in_blk_comment = True
+            continue
+        if not stripped or stripped.startswith("//"):
+            continue
+        if stripped.startswith("#include") or stripped.startswith("import ") or stripped.startswith("using "):
+            mi = re.match(r'^\s*(?:import|using|#include)\s+[<"]?([A-Za-z0-9_./:-]+)[>"]?', line)
+            if mi:
+                imports.append((mi.group(1), "import"))
+            continue
+        if stripped.startswith("#") or idx <= skip_until:
+            continue
+
+        mc = _C_LIKE_TYPE_RE.match(line)
+        if mc and mc.group(1) not in _CTRL_KW:
+            code_part = line.split("//", 1)[0]
+            # Skip forward declarations like `struct Foo;` unless opening `{` follows on this or next line
+            if ";" in code_part and "{" not in code_part:
+                continue
+            has_open = "{" in code_part or (idx + 1 < len(lines) and "{" in lines[idx + 1].split("//", 1)[0])
+            if has_open:
+                brace_ln = idx if "{" in code_part else idx + 1
+                end_ln = _brace_end(lines, brace_ln)
+                syms.append((mc.group(1), mc.group(1), "class", idx + 1, end_ln, redact_secrets(sanitize_inline(line))[:240], ""))
+                continue
+
+        mf = _C_FUNC_HEAD_RE.match(line)
+        if not mf:
+            continue
+        raw_name = mf.group(1)
+        leaf = raw_name.rsplit("::", 1)[-1]
+        if leaf in _C_NON_FUNC_KW:
+            continue
+        prefix = line[: mf.start(1)].strip()
+        if any(tok in prefix for tok in (".", "->", "<<", ">>", "?", "return", "throw", "new ", "delete ")):
+            continue
+        sig_line = line
+        if not prefix and "::" not in raw_name:
+            if idx == 0:
+                continue
+            prev = lines[idx - 1].strip()
+            if not prev or prev.startswith(("//", "/*", "*", "#")) or prev.endswith((";", "{", "}", ":")):
+                continue
+            sig_line = f"{prev} {stripped}"
+
+        found = _find_c_func_body(lines, idx, mf.end() - 1)
+        if found is None:
+            continue
+        hdr_end_idx, brace_idx = found
+        end_ln = _brace_end(lines, brace_idx)
+        qual = raw_name.replace("::", ".")
+        syms.append((leaf, qual, "function", idx + 1, end_ln, redact_secrets(sanitize_inline(sig_line))[:240], ""))
+        skip_until = hdr_end_idx
+
+    return syms, imports
+
+
 def _extract_non_python(text: str, lang: str) -> Tuple[List[SymbolRow], List[Tuple[str, str]]]:
     lines, syms, imports = text.splitlines(), [], []
     if lang in ("md", "mdx", "rst"):
@@ -671,20 +792,25 @@ def _extract_non_python(text: str, lang: str) -> Tuple[List[SymbolRow], List[Tup
                     break
         return syms, imports
 
-    if lang in ("java", "kt", "kts", "cs", "swift", "cpp", "cc", "c", "h", "hpp", "php", "scala", "dart", "sol", "groovy"):
-        imports.extend((m.group(1), "import") for l in lines for m in [re.match(r'^\s*(?:import|using|#include)\s+[<"]?([A-Za-z0-9_./:-]+)[>"]?', l)] if m)
-        patterns = _C_LIKE_SYM
-    elif lang in ("sh", "bash", "zsh"):
-        patterns = (("function", re.compile(r"^\s*(?:function\s+)?([A-Za-z_]\w*)\s*\(\)\s*\{")),)
-    else:
+    if lang in _C_LIKE_LANGS:
+        return _extract_c_like(lines)
+    if lang in ("cmake", "cmakelists.txt"):
+        for idx, line in enumerate(lines):
+            mc = _CMAKE_SYM_RE.match(line)
+            if mc:
+                kind = "function" if mc.group(1).lower() == "function" else "macro"
+                end_kw = f"end{kind}"
+                end_ln = next((j + 1 for j in range(idx + 1, min(len(lines), idx + 300)) if lines[j].lstrip().lower().startswith(end_kw)), idx + 1)
+                syms.append((mc.group(2), mc.group(2), kind, idx + 1, end_ln, redact_secrets(sanitize_inline(line))[:240], ""))
         return syms, imports
-
-    for idx, line in enumerate(lines):
-        for kind, pat in patterns:
-            m = pat.match(line)
-            if m and m.group(1) not in _CTRL_KW:
-                syms.append((m.group(1), m.group(1), kind, idx + 1, _brace_end(lines, idx), redact_secrets(sanitize_inline(line))[:240], ""))
-                break
+    if lang in ("sh", "bash", "zsh"):
+        patterns = (("function", re.compile(r"^\s*(?:function\s+)?([A-Za-z_]\w*)\s*\(\)\s*\{")),)
+        for idx, line in enumerate(lines):
+            for kind, pat in patterns:
+                m = pat.match(line)
+                if m and m.group(1) not in _CTRL_KW:
+                    syms.append((m.group(1), m.group(1), kind, idx + 1, _brace_end(lines, idx), redact_secrets(sanitize_inline(line))[:240], ""))
+                    break
     return syms, imports
 
 

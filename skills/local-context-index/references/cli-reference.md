@@ -17,7 +17,7 @@ Stored in `<repo>/.agent-index/` (keep gitignored):
   {
     "exclude": ["generated/*", "*.snap"],
     "include": ["dist/public-types.d.ts"],
-    "max_file_bytes": 1500000,
+    "max_file_bytes": 4000000,
     "map_budget_tokens": 1500,
     "use_gitignore": true
   }

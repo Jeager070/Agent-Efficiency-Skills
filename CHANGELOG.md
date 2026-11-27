@@ -2,6 +2,12 @@
 
 All notable changes to **AgentEfficiency Skills (`ae`)** are documented in this file.
 
+## [1.4.3] - 2026-11-27
+
+### Added
+- **Shaders, Native C++/CUDA/ObjC & CMake indexing (`local-context-index`):** Added `.glsl`, `.vert`, `.frag`, `.comp`, `.geom`, `.tesc`, `.tese`, `.hlsl`, `.hlsli`, `.wgsl`, `.metal`, `.cxx`, `.hxx`, `.inl`, `.ipp`, `.ixx`, `.cppm`, `.m`, `.mm`, `.cu`, `.cuh`, and `.cmake` support, plus multi-line C++ / `noexcept` / `Class::method` / GLSL / WGSL / CMake symbol extraction and expanded `_brace_end` scanning (2,000 lines).
+- **Large-repo speed & noise pruning:** Raised default `max_file_bytes` from 1.5 MB to 4 MB (with automatic minified single-line bundle skipping >250 KB, `skipped_large` reporting, `max_tokens=2000` identifier-token splitting, multi-term symbol hit ranking in `ae search`, and seamless upgrade of legacy 1.5 MB `config.json` defaults). Pruned nested `third_party` / `3rdparty` / `3rd_party` / `submodules` / `cmake-build-*` directories by default unless explicitly opted in via `include`.
+
 ## [1.4.2] - 2026-11-27
 
 ### Added

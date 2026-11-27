@@ -23,9 +23,11 @@ from idx_ignore import (
     GitIgnoreRule,
     is_binary_bytes,
     is_ignored,
+    is_minified_blob,
     load_dir_gitignore,
     load_gitignore_rules,
     load_repo_config,
+    should_traverse_dir,
 )
 from idx_parsers import CODE_EXTS, extract_calls, extract_file_metadata, resolve_import_edge
 from idx_workspace import load_workspace_aliases
@@ -109,6 +111,7 @@ def index(
 
             seen: Set[str] = set()
             changed_paths: Set[str] = set()
+            skipped_large: List[Dict[str, Any]] = []
             changed = unchanged = skipped = 0
 
             for dirpath, dirnames, filenames in os.walk(repo, topdown=True, followlinks=False):
@@ -118,7 +121,7 @@ def index(
                     gi_rules.extend(load_dir_gitignore(dp, rel_dir))
                 dirnames[:] = [
                     d for d in sorted(dirnames)
-                    if d not in EXCLUDED_DIRS and not is_ignored(f"{rel_dir}/{d}" if rel_dir else d, extra_excludes, gi_rules, extra_includes)
+                    if should_traverse_dir(f"{rel_dir}/{d}" if rel_dir else d, d, extra_excludes, gi_rules, extra_includes)
                 ]
 
                 for fname in sorted(filenames):
@@ -141,8 +144,12 @@ def index(
                         continue
                     try:
                         st = full.stat()
-                        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+                        if not stat.S_ISREG(st.st_mode):
                             skipped += 1
+                            continue
+                        if st.st_size > max_bytes:
+                            skipped += 1
+                            skipped_large.append({"path": rel, "bytes": st.st_size, "reason": "exceeds_max_file_bytes"})
                             continue
                         raw = full.read_bytes()
                     except OSError:
@@ -150,6 +157,10 @@ def index(
                         continue
                     if is_binary_bytes(raw):
                         skipped += 1
+                        continue
+                    if is_minified_blob(raw):
+                        skipped += 1
+                        skipped_large.append({"path": rel, "bytes": len(raw), "reason": "minified_blob"})
                         continue
 
                     digest = hashlib.sha256(raw).hexdigest()
@@ -183,7 +194,7 @@ def index(
                             db.execute("DELETE FROM files_fts WHERE path=?", (rel,))
                             db.execute("DELETE FROM symbols_fts WHERE path=?", (rel,))
                         sym_text = " ".join(f"{s[0]} {s[1]} {s[5]}" for s in syms)
-                        file_ident = split_identifier_tokens(f"{rel} {sym_text} {content}", max_tokens=600)
+                        file_ident = split_identifier_tokens(f"{rel} {sym_text} {content}", max_tokens=2000)
                         db.execute("INSERT INTO files_fts(path, summary, symbols_text, content, ident_tokens) VALUES(?,?,?,?,?)", (rel, summary, sym_text, content, file_ident))
                         if syms:
                             db.executemany(
@@ -255,7 +266,8 @@ def index(
                     map_updated = True
 
             if not cfg_path.exists() and not cfg_path.is_symlink():
-                atomic_write_text(cfg_path, json.dumps(cfg, indent=2) + "\n")
+                init_cfg = {k: v for k, v in cfg.items() if k != "max_file_bytes"}
+                atomic_write_text(cfg_path, json.dumps(init_cfg, indent=2) + "\n")
         finally:
             db.close()
 
@@ -263,6 +275,8 @@ def index(
         "indexed": total_files, "symbols": total_symbols, "resolved_edges": total_edges,
         "resolved_calls": total_calls, "total_tokens_est": total_tokens, "changed": changed,
         "unchanged": unchanged, "removed": len(removed), "skipped": skipped,
+        "skipped_large_count": len(skipped_large),
+        "skipped_large": skipped_large[:10],
         "fts5_enabled": has_fts, "git_excluded": git_excluded,
         "map_updated": map_updated, "map_path": str(map_path),
     }

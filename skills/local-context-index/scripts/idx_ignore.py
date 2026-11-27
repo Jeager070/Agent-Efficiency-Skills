@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Sequence, Set, Tuple
 
 from _ae_core import HARD_SECRET_PATH_RE, is_secret_path, is_within, normalize_rel_path
 
-MAX_BYTES_DEFAULT = 1_500_000
+MAX_BYTES_DEFAULT = 4_000_000
 DEFAULT_MAP_BUDGET_TOKENS = 1_500
 
 # Directories excluded at any depth
@@ -16,18 +16,23 @@ EXCLUDED_DIRS: Set[str] = {
     ".git", ".hg", ".svn", ".venv", "venv", ".tox", ".mypy_cache", ".ruff_cache",
     ".pytest_cache", "__pycache__", "node_modules", ".next", ".nuxt", ".svelte-kit",
     ".turbo", ".cache", "coverage", ".idea", ".vscode", ".agent-index", ".agent-state",
-    "Pods", ".gradle", ".aws", ".kube", ".docker",
+    "Pods", ".gradle", ".aws", ".kube", ".docker", "CMakeFiles",
 }
 
 # Build/output/env directories excluded by default only at repo root (not inside `src/env/`, `src/build/`, `src/out/`)
 ROOT_EXCLUDED_DIRS: Set[str] = {"env", "dist", "build", "out", "target", "vendor"}
 
+# Nested vendored dependency / CMake build trees excluded unless explicitly matched by config `include`
+VENDOR_EXCLUDED_DIRS: Set[str] = {"third_party", "3rdparty", "3rd_party", "submodules"}
+
 SUPPORTED_EXTS: Set[str] = {
     ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts",
     ".java", ".kt", ".kts", ".go", ".rs", ".c", ".h", ".cpp", ".hpp", ".cc", ".hh",
+    ".cxx", ".hxx", ".inl", ".ipp", ".ixx", ".cppm", ".m", ".mm", ".cu", ".cuh",
+    ".glsl", ".vert", ".frag", ".comp", ".geom", ".tesc", ".tese", ".hlsl", ".hlsli", ".wgsl", ".metal",
     ".cs", ".php", ".rb", ".swift", ".scala", ".sh", ".bash", ".zsh", ".ps1", ".sql",
     ".html", ".htm", ".css", ".scss", ".sass", ".less", ".json", ".yaml", ".yml",
-    ".toml", ".ini", ".cfg", ".md", ".mdx", ".rst", ".txt", ".xml", ".graphql",
+    ".toml", ".ini", ".cfg", ".cmake", ".md", ".mdx", ".rst", ".txt", ".xml", ".graphql",
     ".gql", ".proto", ".tf", ".hcl", ".dockerfile",
     ".vue", ".svelte", ".astro", ".dart", ".zig", ".lua", ".ex", ".exs", ".sol",
     ".prisma", ".nix", ".groovy",
@@ -135,6 +140,16 @@ def load_repo_config(repo: Path) -> Dict[str, Any]:
         try:
             loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
+                # Upgrade untouched 1.4.0–1.4.2 legacy auto-written 1.5 MB default seamlessly
+                if (
+                    loaded.get("max_file_bytes") == 1_500_000
+                    and not loaded.get("exclude")
+                    and not loaded.get("include")
+                    and loaded.get("map_budget_tokens", 1500) == 1500
+                    and loaded.get("use_gitignore", True) is True
+                ):
+                    loaded = dict(loaded)
+                    loaded["max_file_bytes"] = MAX_BYTES_DEFAULT
                 cfg.update(loaded)
         except Exception:
             pass
@@ -156,11 +171,13 @@ def is_ignored(
     # Hard secrets (.env, .pem, .key, .tfstate, service-account JSON) can NEVER be included
     if HARD_SECRET_PATH_RE.search(norm):
         return True
-    # Explicit config allowlist overrides soft secret names, root build dirs, and gitignore
+    # Explicit config allowlist overrides soft secret names, root build/vendor dirs, and gitignore
     explicitly_allowed = any(_matches_gitignore(norm, "", pat) for pat in extra_includes)
     if explicitly_allowed:
         return False
     if parts[0] in ROOT_EXCLUDED_DIRS:
+        return True
+    if any(p.lower() in VENDOR_EXCLUDED_DIRS or p.lower().startswith("cmake-build-") for p in parts):
         return True
     if is_secret_path(norm):
         return True
@@ -180,5 +197,32 @@ def is_ignored(
     return ignored
 
 
+def should_traverse_dir(
+    sub_rel: str,
+    dirname: str,
+    extra_excludes: Sequence[str] = (),
+    gitignore_rules: Sequence[Any] = (),
+    extra_includes: Sequence[str] = (),
+) -> bool:
+    """Return True if `os.walk` should descend into `sub_rel`, respecting nested `extra_includes`."""
+    if dirname == ".." or dirname in EXCLUDED_DIRS:
+        return False
+    norm = normalize_rel_path(sub_rel)
+    for pat in extra_includes:
+        p = pat.lstrip("/")
+        if _matches_gitignore(norm, "", pat) or p.startswith(norm + "/"):
+            return True
+    return not is_ignored(norm, extra_excludes, gitignore_rules, extra_includes)
+
+
 def is_binary_bytes(raw: bytes) -> bool:
     return b"\x00" in raw[:8192]
+
+
+def is_minified_blob(raw: bytes, *, min_bytes: int = 250_000, max_avg_line_bytes: int = 500) -> bool:
+    """Detect huge minified/single-line assets so 30k-line handwritten code indexes cleanly without bundle bloat."""
+    if len(raw) < min_bytes:
+        return False
+    sample = raw[:16384]
+    newlines = sample.count(b"\n")
+    return (len(sample) / max(1, newlines)) > max_avg_line_bytes

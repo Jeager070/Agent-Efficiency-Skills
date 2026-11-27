@@ -23,6 +23,7 @@ from idx_ignore import (
     load_dir_gitignore,
     load_gitignore_rules,
     load_repo_config,
+    should_traverse_dir,
 )
 
 SCHEMA_VERSION = 5
@@ -346,7 +347,7 @@ def status(repo: Path, check_stale: bool = False) -> Dict[str, Any]:
                 gi_rules.extend(load_dir_gitignore(dp, rel_dir))
             dirnames[:] = [
                 d for d in sorted(dirnames)
-                if d not in EXCLUDED_DIRS and not is_ignored(f"{rel_dir}/{d}" if rel_dir else d, extra_excludes, gi_rules, extra_includes)
+                if should_traverse_dir(f"{rel_dir}/{d}" if rel_dir else d, d, extra_excludes, gi_rules, extra_includes)
             ]
             for fname in sorted(filenames):
                 rel = f"{rel_dir}/{fname}" if rel_dir else fname

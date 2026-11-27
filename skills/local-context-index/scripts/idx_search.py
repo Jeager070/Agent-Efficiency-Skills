@@ -142,13 +142,16 @@ def search(repo: Path, query: str, limit: int = 8, lang: Optional[str] = None, p
         if not row:
             continue
         all_s = db.execute("SELECT name, kind, line, end_line, signature FROM symbols WHERE path=? ORDER BY line", (p,)).fetchall()
-        matched = [s for s in all_s if any(t in s[0].lower() or t in s[4].lower() for t in terms)]
+        matched = sorted(
+            [s for s in all_s if any(t in s[0].lower() or t in s[4].lower() for t in terms)],
+            key=lambda s: (-sum(1 for t in terms if t in s[0].lower() or t in s[4].lower()), s[2]),
+        )
         chosen = (matched + [s for s in all_s if s not in matched])[:8]
         entry = {
             "score": round(sc, 2), "path": p, "language": row[0], "lines": row[1],
             "file_tokens_est": row[2], "summary": row[3],
             "symbols": [{"name": s[0], "kind": s[1], "line": s[2], "end_line": s[3], "signature": s[4]} for s in chosen],
-            "snippets": _extract_snippets(row[4], terms),
+            "snippets": _extract_snippets(row[4], terms, max_snippets=3 if int(row[1] or 0) > 400 else 2),
         }
         etok = estimate_tokens(json.dumps(entry, ensure_ascii=False))
         if max_tokens is not None and results and (used_tok + etok) > max_tokens:
