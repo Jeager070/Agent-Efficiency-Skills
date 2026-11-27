@@ -103,7 +103,7 @@ TOOLS: List[Dict[str, Any]] = [
     _tool_spec("ae_slice", "Read 1 or more targeted symbol bodies or line ranges (`path:sym` or `path:start-end`) from live disk.", {"repo": {"type": "string"}, "path": {"type": "string"}, "targets": {"type": "array", "items": {"type": "string"}}, "symbol": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"}, "context": {"type": "integer"}, "max_tokens": {"type": "integer"}, "with_header": {"type": "boolean"}}, ["repo"]),
     _tool_spec("ae_deps", "Inspect outgoing imports and incoming blast-radius dependents for a file.", {"repo": {"type": "string"}, "path": {"type": "string"}, "depth": {"type": "integer"}}, ["repo", "path"]),
     _tool_spec("ae_refs", "Find importers and code references to a symbol or file.", {"repo": {"type": "string"}, "target": {"type": "string"}, "limit": {"type": "integer"}}, ["repo", "target"]),
-    _tool_spec("ae_callgraph", "Query symbol-level callers and callees across the repository.", {"repo": {"type": "string"}, "symbol": {"type": "string"}, "direction": {"type": "string", "enum": ["both", "callers", "callees"]}, "depth": {"type": "integer"}, "limit": {"type": "integer"}}, ["repo", "symbol"]),
+    _tool_spec("ae_callgraph", "Query symbol-level callers and callees across the repository.", {"repo": {"type": "string"}, "symbol": {"type": "string"}, "direction": {"type": "string", "enum": ["both", "callers", "callees"]}, "depth": {"type": "integer"}, "limit": {"type": "integer"}, "lsp": {"type": "boolean"}}, ["repo", "symbol"]),
     _tool_spec("ae_changed", "Show git-changed files and their indexed symbols.", {"repo": {"type": "string"}, "base": {"type": "string"}}, ["repo"]),
     _tool_spec("ae_pack", "Build a strictly token-budgeted context bundle (outlines + slices) for a query.", {"repo": {"type": "string"}, "query": {"type": "string"}, "budget_tokens": {"type": "integer"}, "include_map": {"type": "boolean"}}, ["repo", "query"]),
     _tool_spec("ae_diff_pack", "Build a strictly token-budgeted git diff + affected symbols + callers bundle.", {"repo": {"type": "string"}, "base": {"type": "string"}, "budget_tokens": {"type": "integer"}}, ["repo"]),
@@ -184,7 +184,7 @@ def _call_tool(name: str, args: Dict[str, Any]) -> Any:
     if name == "ae_refs":
         return context_index.find_refs(Path(args["repo"]), args["target"], limit=int(args.get("limit", 25)))
     if name == "ae_callgraph":
-        return context_index.call_graph(Path(args["repo"]), args["symbol"], direction=args.get("direction", "both"), depth=int(args.get("depth", 2)), limit=int(args.get("limit", 40)))
+        return context_index.call_graph(Path(args["repo"]), args["symbol"], direction=args.get("direction", "both"), depth=int(args.get("depth", 2)), limit=int(args.get("limit", 40)), use_lsp=bool(args.get("lsp", False)))
     if name == "ae_changed":
         return context_index.git_changed(Path(args["repo"]), base=args.get("base", "HEAD"))
     if name == "ae_pack":

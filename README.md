@@ -68,12 +68,14 @@ This repository ships `.claude-plugin/plugin.json` and `.claude-plugin/marketpla
 
 ## Why It Actually Gets Used (Not Forgotten Like Normal Skills)
 
-1. **Short global `ae` CLI + 6-line behavioral rules** ([rules/AGENT_RULES.md](rules/AGENT_RULES.md)) merged non-destructively into `CLAUDE.md`, `GEMINI.md`, `AGENTS.md`, or `.cursor/rules/agent-efficiency.mdc` (`alwaysApply: true`).
+1. **Real `SessionStart` trigger (Claude Code & Gemini CLI) + Hookless-IDE setup:**
+   - **Hook-capable clients (`ae init --hooks`):** `SessionStart` runs `agent_state.py session-start --auto-index` automatically at turn 0, injecting `PROJECT_MAP.md`, recent git activity, and active checkpoints/handoffs directly into the starting context so the agent skips `ls`/`find` without relying on prompt memory.
+   - **Hookless IDEs (Antigravity, Cursor, Codex, Windsurf, Copilot):** `ae init` installs the short workflow block ([rules/AGENT_RULES.md](rules/AGENT_RULES.md)) into `GEMINI.md` / `.cursor/rules/agent-efficiency.mdc` (`alwaysApply: true`) / `AGENTS.md` / `copilot-instructions.md` — kick off a fresh window with `ae resume` (or bind it as your first prompt/workflow).
 2. **Safe-by-default `PreToolUse` / `BeforeTool` hook** ([scripts/pretool_hook.py](scripts/pretool_hook.py)):
    - **Default (`--mode hint`):** Never rewrites commands silently. Adds a concise non-blocking tip on noisy test/build runs and nudges when the agent is about to re-read an unchanged >150-line file in full.
    - **Explicit opt-in (`ae init --auto-wrap` / `--mode rewrite`):** Transparently wraps *only* simple, pipe-free, non-interactive test/build commands (`pytest`, `npm test`, `cargo test`, `go test`, `vitest`, `tsc`, etc.) through `ae run`. Commands with pipes (`|`), redirects (`>`), chains (`&&`/`;`), subshells, complex env prefixes, or interactive/watch flags (`-i`, `--pdb`, `--watch`, `-w`) are **never** touched.
-3. **Lean 7-tool MCP Core Profile (`--profile core`):** Full 39-tool MCP servers cost **~3,274 schema tokens every turn**. `ae init --mcp` and `setup_hooks.py mcp-config` default to `--profile core` (**7 tools, ~622 tokens — −81% schema tax**).
-4. **Live Savings Counter & Statusline (`ae savings`):** Every `ae run`, `ae slice`, and `ae outline` logs local token savings. Drop `ae savings --statusline` into your shell prompt or Claude Code statusline:
+3. **Lean 7-tool MCP Core Profile (`--profile core`):** Full 39-tool MCP servers cost **~3,274 schema tokens every turn**. `ae init --mcp` and `setup_hooks.py mcp-config` default to `--profile core` (**7 tools, ~622–637 tokens — −81% schema tax**).
+4. **Live Savings Counter, Actionable Doctor & Clean Rollback:** Every `ae run`, `ae slice`, and `ae outline` logs gross local I/O savings (`ae savings --statusline`); `ae doctor` lists the **Top 10 heaviest skills with exact paths** and archives unused bloat safely (`ae doctor --prune --apply`); `ae install-status` and `ae uninstall` inspect and cleanly remove every installed component.
    ```text
    ae: -142.3k tok (-86%, ~$0.43 saved / 7d)
    ```
@@ -109,15 +111,18 @@ python3 benchmarks/benchmark_efficiency.py --repo /path/to/flask --repo /path/to
 
 ### 2. End-to-End LLM A/B Evaluation (`benchmarks/eval_llm_ab.py`)
 
-Evaluates 5 realistic multi-file bugfix tasks — including deliberate **tunnel-vision stress cases** (fixture warning 35+ lines before traceback, module-level constant side effects, enclosing class `__init__` regressions) — comparing a `baseline` arm (`grep` + `read_file` + raw tests) against an `ae` arm (`ae search`/`slice --with-header`/`run --verbose` + full-read escape hatch) on **Pass@1 solve rate, turns, context escalations, cache hit rate, and USD cost**:
+Evaluates 6 realistic multi-file bugfix tasks across **Python & TypeScript** — including deliberate **tunnel-vision stress cases** (fixture warning 35+ lines before traceback, module-level constant side effects, enclosing class `__init__` regressions, TypeScript interface/DI defaults) — comparing a `baseline` arm (`grep` + `read_file` + raw tests) against an `ae` arm (`ae search`/`slice --with-header`/`run --verbose` + full-read escape hatch) on **Pass@1 solve rate, turns, context escalations, cache hit rate, and USD cost**:
 
 ```bash
-# Offline deterministic smoke/harness check (0 API cost — verifies all 5 bugs fail & patches pass):
+# Offline deterministic harness check (0 API cost — verifies all 6 bugs fail & patches pass):
 python3 benchmarks/eval_llm_ab.py --mode mock --format md
 
-# Live end-to-end A/B evaluation against a real LLM (requires ANTHROPIC_API_KEY, OPENAI_API_KEY, or litellm):
+# Live end-to-end A/B evaluation against real LLMs (requires ANTHROPIC_API_KEY, OPENAI_API_KEY, or litellm):
 python3 benchmarks/eval_llm_ab.py --mode live --model claude-sonnet-4-20250514 --format md
+python3 benchmarks/eval_llm_ab.py --mode live --model gpt-4o --format md
 ```
+
+> **Live API benchmark policy:** No live API numbers are hardcoded here until executed against live provider keys; run `--mode live` locally to record verified model-specific Pass@1, turn, cache-hit, and USD results.
 
 ### Measured on `agent-efficiency-skills` (78 files, 617 symbols, Apple Silicon, Python 3.9 stdlib)
 
@@ -149,21 +154,23 @@ python3 benchmarks/eval_llm_ab.py --mode live --model claude-sonnet-4-20250514 -
 `<repo>` defaults to the current working directory (override with `ae -C /other/repo ...`):
 
 ```bash
-# Onboarding, Waste Audit & Diagnostics
+# Onboarding, Waste Audit, Diagnostics & Clean Rollback
 ae init [--hooks] [--auto-wrap] [--mcp]         # Auto-detect IDEs & install skills/CLI/rules/hooks
-ae audit [--limit 6 --format card|compact|json] # Visual IDE transcript waste, USD cost & trends
-ae doctor [--repo-only --format card|json]      # Always-on rules/skills/MCP bloat & cache-buster audit
-ae savings [--days 7] [--statusline]            # Token & USD savings receipt / statusline string
+ae install-status [--format card|json]          # Inspect active skills, rules, hooks, MCP & repo state (also `ae status --setup`)
+ae uninstall [--dry-run] [--purge-repo-state]   # Non-destructively remove AE rules blocks, hooks, skills & CLI
+ae audit [--limit 6 --format card|compact|json] # Visual IDE transcript waste, USD cost & weighted trends
+ae doctor [--prune [--apply]] [--format card]   # Always-on bloat, top-10 skill offenders, cache-busters & safe archive
+ae savings [--days 7] [--statusline]            # Gross I/O token & USD savings receipt / statusline string
 
 # Minimal Code Context, Logs & Affected Tests
 ae index                                        # Incremental FTS5 + call-graph index (.git/info/exclude)
 ae search "token refresh"                       # Finds refreshAccessToken via identifier splitting
 ae outline src/auth.py                          # Imports + symbol signatures & line ranges
-ae slice a.py:foo b.py:Service.bar c.py:10-40 --max-tokens 1200
+ae slice a.py:foo b.py:Service.bar --with-header --max-tokens 1200
 ae deps src/auth.py --depth 2                   # Import blast radius (tsconfig / workspaces / go.mod)
-ae callgraph verify_token --depth 2             # Symbol-level callers/callees ([ast] or [heuristic])
+ae callgraph verify_token --depth 2 [--lsp]     # Symbol callers/callees (syntax name-matched, or type-checked via `--lsp`)
 ae tests-for                                    # Minimal affected test files + suggested runner cmd
-ae run -- pytest -q                             # Compress logs 80–95% + auto-attach failing slices
+ae run [--verbose] -- pytest -q                 # Compress logs, keep fixture warnings & auto-slice crashes
 ae trace-pack --file err.log                    # Raw stacktrace -> exact in-repo failing slices
 ae diff-pack --base HEAD --budget-tokens 2500   # Budgeted diff + touched symbols + callers
 
@@ -202,11 +209,11 @@ python3 mcp/server.py --profile core --list-tools
   - **Tier 1 (CI fixture-verified adapters):** Transcript parsers & hooks for **Claude Code**, **Gemini CLI / Antigravity**, and **Codex**.
   - **Tier 2 (Best-effort / community adapters):** **Cursor**, **OpenCode**, **Windsurf**, **Copilot**, **Cline** (path mappings + best-effort `ae audit` parsers). If any client changes its log schema, `ae audit` surfaces an explicit **Schema-Drift Warning** instead of silently reporting zero usage.
 
-## Parser Fidelity & Safety Guarantees
+## Parser Fidelity, Trust & Safety Guarantees
 
-- **Python (`.py`, `.pyi`):** Full stdlib `ast` parsing (`analysis_confidence: "ast"`) including decorators, base classes, module-level wiring, and DI/callback arguments (`Depends(verify_token)`).
-- **JS/TS/TSX/Go/Rust/Java/Kotlin/Swift/C/C++/Ruby:** Zero-dependency default uses comment/string-aware brace matching + dynamic `import()` + JSX + `@Decorator` heuristics (`analysis_confidence: "heuristic"`). Install optional `pip install "agent-efficiency[ast]"` (`tree-sitter-language-pack`) to upgrade automatically to native `tree-sitter` ASTs.
-- **Zero code execution during indexing:** strictly static parsing with `PRAGMA trusted_schema=OFF`.
+- **Python (`.py`, `.pyi`):** Full stdlib `ast` parsing (`analysis_confidence: "ast"`, `resolution_mode: "ast-syntax-name-matched"`) including decorators, base classes, module-level wiring, and DI/callback arguments (`Depends(verify_token)`).
+- **JS/TS/TSX/Go/Rust/Java/Kotlin/Swift/C/C++/Ruby:** Zero-dependency default uses comment/string-aware brace matching + dynamic `import()` + JSX + `@Decorator` heuristics (`analysis_confidence: "heuristic"`). Install optional `pip install "agent-efficiency[ast]"` (`tree-sitter-language-pack`) for native `tree-sitter` syntax ASTs, and pass `ae callgraph --lsp` when a local LSP server (`typescript-language-server`, `pyright-langserver`, `rust-analyzer`, `gopls`) is installed for type-checked references (`resolution_mode: "type-checked-lsp"`).
+- **Zero code execution during indexing & local privacy:** Strictly static parsing with `PRAGMA trusted_schema=OFF`; zero telemetry or outbound network calls (`ae audit` reads local transcripts strictly read-only). See [SECURITY.md](SECURITY.md) and [CHANGELOG.md](CHANGELOG.md).
 - **Smart secret exclusion & code-safe redaction:** skips `.env*` (except `.example`/`.sample`/`.template`), private keys, `*.tfvars.json`, `*.tfstate*`, secret config files, binaries, nested `.gitignore` (`!` negation supported), and symlinks pointing to secrets — redacting hardcoded literals without corrupting code.
 - **Prompt-injection isolation & atomic locking:** repository snippets are framed inside `<untrusted_repo_data>`; cross-platform locks use `fcntl.flock` (POSIX) + `msvcrt.locking` (Windows) + `os.replace()`.
 

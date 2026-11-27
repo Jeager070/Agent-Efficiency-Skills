@@ -412,6 +412,9 @@ def analyze_transcript(path: Path, source: str = "custom") -> Dict[str, Any]:
     repeated_reads.sort(key=lambda x: (-x["wasted_tokens_est"], -x["full_reads"], -x["reads"], x["path"]))
     repeat_read_waste_tok = sum(r["wasted_tokens_est"] for r in repeated_reads)
     repeated_full_reads_extra = sum(max(0, r["full_reads"] - 1) for r in repeated_reads)
+    unique_files_read = len(read_events)
+    total_read_calls = sum(len(evs) for evs in read_events.values())
+    repeated_files_count = len(repeated_reads)
 
     top_tools = [
         {"tool": t, "calls": tool_calls[t], "tokens_est": tok}
@@ -472,6 +475,9 @@ def analyze_transcript(path: Path, source: str = "custom") -> Dict[str, Any]:
         "estimated_transcript_tokens": est_total_tok,
         "shell_tokens_est": shell_tok,
         "read_tokens_est": read_tok,
+        "unique_files_read": unique_files_read,
+        "total_read_calls": total_read_calls,
+        "repeated_files_count": repeated_files_count,
         "repeat_read_waste_tokens_est": repeat_read_waste_tok,
         "repeated_full_reads_extra": repeated_full_reads_extra,
         "api_usage_found": api_calls > 0,
@@ -522,9 +528,12 @@ def _compute_trend(sessions: Sequence[Dict[str, Any]], compare_window: Optional[
         vals = [fn(s) for s in group]
         return sum(vals) / max(1, len(vals))
 
-    def _avg_opt(group: Sequence[Dict[str, Any]], fn: Any) -> Optional[float]:
-        vals = [fn(s) for s in group if fn(s) is not None]
-        return (sum(vals) / len(vals)) if vals else None
+    def _weighted_cache_hit(group: Sequence[Dict[str, Any]]) -> Optional[float]:
+        tot_in = sum(int(s["api_usage"]["input_tokens"]) for s in group if s.get("api_usage", {}).get("input_tokens", 0) > 0)
+        tot_cached = sum(int(s["api_usage"]["cache_read_tokens"]) for s in group if s.get("api_usage", {}).get("input_tokens", 0) > 0)
+        if tot_in <= 0:
+            return None
+        return (tot_cached / tot_in) * 100.0
 
     b_tok = _avg(older, lambda s: s["estimated_transcript_tokens"])
     a_tok = _avg(newer, lambda s: s["estimated_transcript_tokens"])
@@ -536,12 +545,13 @@ def _compute_trend(sessions: Sequence[Dict[str, Any]], compare_window: Optional[
     a_rep = _avg(newer, lambda s: s["repeat_read_waste_tokens_est"])
     b_cost = _avg(older, lambda s: s["cost_estimate"]["est_cost_usd"])
     a_cost = _avg(newer, lambda s: s["cost_estimate"]["est_cost_usd"])
-    b_hit = _avg_opt(older, lambda s: s["api_usage"]["cache_hit_rate_pct"])
-    a_hit = _avg_opt(newer, lambda s: s["api_usage"]["cache_hit_rate_pct"])
+    b_hit = _weighted_cache_hit(older)
+    a_hit = _weighted_cache_hit(newer)
 
     return {
         "older_sessions": len(older),
         "newer_sessions": len(newer),
+        "cache_hit_basis": "token_weighted",
         "metrics": {
             "avg_transcript_tokens": {"before": round(b_tok, 1), "after": round(a_tok, 1), "delta_pct": _pct_delta(b_tok, a_tok)},
             "avg_shell_tokens": {"before": round(b_shell, 1), "after": round(a_shell, 1), "delta_pct": _pct_delta(b_shell, a_shell)},
@@ -590,6 +600,9 @@ def audit_sessions(
     top_repeated = sorted(agg_repeats.values(), key=lambda x: (-x["wasted_tokens_est"], -x["full_reads"], -x["reads"], x["path"]))[:8]
     tot_shell = sum(s["shell_tokens_est"] for s in sessions)
     tot_reads = sum(s["read_tokens_est"] for s in sessions)
+    tot_unique_reads = sum(int(s.get("unique_files_read", 0)) for s in sessions)
+    tot_read_calls = sum(int(s.get("total_read_calls", 0)) for s in sessions)
+    tot_rep_files = sum(int(s.get("repeated_files_count", 0)) for s in sessions)
     overall_hit = round((tot_api_cached / tot_api_in) * 100.0, 2) if tot_api_in > 0 else None
 
     schema_warnings = [s["schema_warning"] for s in sessions if s.get("schema_warning")]
@@ -622,6 +635,11 @@ def audit_sessions(
             "est_cost_usd": tot_cost,
             "est_cost_without_cache_usd": tot_cost_no_cache,
             "est_cache_savings_usd": tot_cache_savings,
+            "shell_output_tokens_est": tot_shell,
+            "read_output_tokens_est": tot_reads,
+            "unique_files_read": tot_unique_reads,
+            "total_read_calls": tot_read_calls,
+            "repeated_files_count": tot_rep_files,
             "repeat_read_waste_tokens_est": tot_rep_waste,
             "repeated_full_reads_extra": tot_rep_full,
         },
@@ -642,9 +660,14 @@ def format_compact_audit(report: Dict[str, Any]) -> str:
         f"- Est. transcript tokens: ~{t['estimated_transcript_tokens']:,}",
     ]
     if t["api_input_tokens"] > 0:
-        lines.append(f"- Verified API tokens: in={t['api_input_tokens']:,} | cache_read={t['api_cache_read_tokens']:,} ({t['overall_cache_hit_rate_pct']}%) | out={t['api_output_tokens']:,}")
+        lines.append(f"- Verified API tokens (cumulative across turns): in={t['api_input_tokens']:,} | cache_read={t['api_cache_read_tokens']:,} ({t['overall_cache_hit_rate_pct']}%) | out={t['api_output_tokens']:,}")
     sav_note = f" (cache saved ~${t['est_cache_savings_usd']:.4f} vs ${t['est_cost_without_cache_usd']:.4f})" if t["est_cache_savings_usd"] > 0 else ""
     lines.append(f"- Est. cost: ~${t['est_cost_usd']:.4f}{sav_note}")
+    lines.append(
+        f"- Tool outputs (raw, pre-replay): reads=~{t.get('read_output_tokens_est', 0):,} tok "
+        f"({t.get('unique_files_read', 0)} unique files, {t.get('total_read_calls', 0)} total calls, {t.get('repeated_files_count', 0)} repeated) | "
+        f"shell=~{t.get('shell_output_tokens_est', 0):,} tok"
+    )
     if t["repeat_read_waste_tokens_est"] > 0 or t["repeated_full_reads_extra"] > 0:
         lines.append(f"- Repeat-read waste: ~{t['repeat_read_waste_tokens_est']:,} tok across {t['repeated_full_reads_extra']} extra full-file re-read(s)")
     if report["top_tools_across_sessions"]:
@@ -700,17 +723,22 @@ def _bar(fraction: float, width: int = 16) -> str:
     return "█" * k + "░" * (width - k)
 
 
+def _box_row(text: str, width: int = 62) -> str:
+    clipped = text if len(text) <= width else (text[: max(1, width - 1)] + "…")
+    return f"│{clipped:<{width}}│"
+
+
 def format_card_audit(report: Dict[str, Any]) -> str:
     """Render a visual, shareable terminal receipt of IDE token waste, USD cost, and before/after trends."""
     if report["sessions_analyzed"] == 0:
         return (
             "┌──────────────────────────────────────────────────────────────┐\n"
-            "│  AgentEfficiency Session Audit                               │\n"
-            "├──────────────────────────────────────────────────────────────┤\n"
-            f"│  No local transcripts found for source='{report['source']}'.            │\n"
-            "│  Supports: Claude Code, Antigravity, Codex, Gemini, Cursor,  │\n"
-            "│            OpenCode, Cline (or pass `--path <logfile>`).     │\n"
-            "└──────────────────────────────────────────────────────────────┘"
+            + _box_row("  AgentEfficiency Session Audit") + "\n"
+            + "├──────────────────────────────────────────────────────────────┤\n"
+            + _box_row(f"  No local transcripts found for source='{report['source']}'.") + "\n"
+            + _box_row("  Supports: Claude Code, Antigravity, Codex, Gemini, Cursor,") + "\n"
+            + _box_row("            OpenCode, Cline (or pass `--path <logfile>`).") + "\n"
+            + "└──────────────────────────────────────────────────────────────┘"
         )
     t = report["totals"]
     n = int(report["sessions_analyzed"])
@@ -719,7 +747,7 @@ def format_card_audit(report: Dict[str, Any]) -> str:
     tot_reads = sum(int(s.get("read_tokens_est", 0)) for s in sessions)
     rep_waste = int(t["repeat_read_waste_tokens_est"])
     sources_seen = sorted({str(s.get("source", report["source"])) for s in sessions})
-    src_lbl = ",".join(sources_seen)[:24]
+    src_lbl = ",".join(sources_seen)
 
     cost_s = f"${t['est_cost_usd']:.2f}" if t["est_cost_usd"] >= 0.01 else f"${t['est_cost_usd']:.4f}"
     sav_s = f"${t['est_cache_savings_usd']:.2f}" if t["est_cache_savings_usd"] >= 0.01 else f"${t['est_cache_savings_usd']:.4f}"
@@ -727,44 +755,43 @@ def format_card_audit(report: Dict[str, Any]) -> str:
 
     lines = [
         "┌──────────────────────────────────────────────────────────────┐",
-        f"│  AgentEfficiency Session Audit · {n} session(s) ({src_lbl:<14})│",
+        _box_row(f"  AgentEfficiency Session Audit · {n} session(s) ({src_lbl})"),
         "├──────────────────────────────────────────────────────────────┤",
-        f"│  Est. Cost    : {cost_s:<10}  (cache saved ~{sav_s:<10})       │",
+        _box_row(f"  Est. Cost    : {cost_s:<10}  (cache saved ~{sav_s})"),
     ]
     if t["api_input_tokens"] > 0:
         hit_str = f"{hit:.1f}%" if hit is not None else "n/a"
         hit_bar = _bar((hit or 0.0) / 100.0, width=14)
-        row = f"  Cache Hit    : {hit_bar} {hit_str:>6}  (in {_fmt_tok(t['api_input_tokens'])}, out {_fmt_tok(t['api_output_tokens'])})"
-        lines.append(f"│{row:<62}│")
+        lines.append(_box_row(f"  Cache Hit    : {hit_bar} {hit_str:>6}  (cumul. in {_fmt_tok(t['api_input_tokens'])})"))
     else:
-        row = f"  Transcript   : ~{_fmt_tok(t['estimated_transcript_tokens'])} tok across {n} session(s)"
-        lines.append(f"│{row:<62}│")
+        lines.append(_box_row(f"  Transcript   : ~{_fmt_tok(t['estimated_transcript_tokens'])} tok across {n} session(s)"))
 
     lines.append("├──────────────────────────────────────────────────────────────┤")
+    lines.append(_box_row(
+        f"  Tool Outputs (raw): {t.get('unique_files_read', 0)} uniq files, "
+        f"{t.get('total_read_calls', 0)} reads ({t.get('repeated_files_count', 0)} rep)"
+    ))
     peak_w = max(1, tot_shell, tot_reads, rep_waste)
     for lbl, val in (
         ("File Reads  ", tot_reads),
         ("Shell/Tests ", tot_shell),
         ("Repeat Waste", rep_waste),
     ):
-        row = f"  {lbl} {_bar(val / peak_w, width=18)} ~{_fmt_tok(val):>7} tok"
-        lines.append(f"│{row:<62}│")
+        lines.append(_box_row(f"  {lbl} {_bar(val / peak_w, width=18)} ~{_fmt_tok(val):>7} tok"))
 
     if report.get("top_repeated_reads"):
         lines.append("├──────────────────────────────────────────────────────────────┤")
-        lines.append("│  Top Repeated File Reads:                                    │")
+        lines.append(_box_row("  Top Repeated File Reads:"))
         for rr in report["top_repeated_reads"][:3]:
             fname = Path(rr["path"]).name[:28]
             w_s = f"~{_fmt_tok(rr['wasted_tokens_est'])} waste" if rr["wasted_tokens_est"] > 0 else f"{rr['full_reads']} full"
-            row = f"    • {fname:<28} {rr['reads']:>2}x  ({w_s})"
-            lines.append(f"│{row:<62}│")
+            lines.append(_box_row(f"    • {fname:<28} {rr['reads']:>2}x  ({w_s})"))
 
     tr = report.get("trend")
     if tr:
         m = tr["metrics"]
         lines.append("├──────────────────────────────────────────────────────────────┤")
-        hdr = f"  Trend (older {tr['older_sessions']} vs newer {tr['newer_sessions']} sessions):"
-        lines.append(f"│{hdr:<62}│")
+        lines.append(_box_row(f"  Trend (older {tr['older_sessions']} vs newer {tr['newer_sessions']} sessions):"))
         for key, lbl, unit in (
             ("avg_shell_tokens", "Shell logs ", "tok"),
             ("avg_repeat_read_waste_tokens", "Repeat waste", "tok"),
@@ -780,19 +807,17 @@ def format_card_audit(report: Dict[str, Any]) -> str:
                 row = f"    {lbl:<12} ${d['before']:.3f} -> ${d['after']:.3f}  {dp_s}"
             else:
                 row = f"    {lbl:<12} {_fmt_tok(d['before']):>6} -> {_fmt_tok(d['after']):<6}  {dp_s}"
-            lines.append(f"│{row:<62}│")
+            lines.append(_box_row(row))
         ch = m["avg_cache_hit_rate_pct"]
         if ch["before"] is not None and ch["after"] is not None:
             arrow = "↑" if (ch["delta_pp"] or 0) > 0 else "↓"
-            row = f"    Cache hit    {ch['before']:.1f}% -> {ch['after']:.1f}%  {arrow} {ch['delta_pp']:+.1f} pp"
-            lines.append(f"│{row:<62}│")
+            lines.append(_box_row(f"    Cache (wtd)  {ch['before']:.1f}% -> {ch['after']:.1f}%  {arrow} {ch['delta_pp']:+.1f} pp"))
 
     if report.get("schema_warnings"):
         lines.append("├──────────────────────────────────────────────────────────────┤")
-        warn_row = f"  [WARN] Schema drift in {len(report['schema_warnings'])} session(s) (0 events parsed)"
-        lines.append(f"│{warn_row:<62}│")
+        lines.append(_box_row(f"  [WARN] Schema drift in {len(report['schema_warnings'])} session(s) (0 events parsed)"))
     lines.append("├──────────────────────────────────────────────────────────────┤")
-    lines.append("│  Next step: run `ae init` (auto-wrap tests) & `ae doctor`    │")
+    lines.append(_box_row("  Next step: run `ae init` (auto-wrap tests) & `ae doctor`"))
     lines.append("└──────────────────────────────────────────────────────────────┘")
     if report.get("recommendations"):
         lines.append("")

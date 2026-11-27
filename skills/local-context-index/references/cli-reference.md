@@ -77,6 +77,10 @@ Run via `python3 scripts/context_index.py <command> ...`:
 - `--depth N` (default `1`), `--format json|compact`.
 - Returns outgoing `imports`, incoming `imported_by`, and `blast_radius_dependents`.
 
+### `callgraph <repo> <symbol>`
+- `--direction both|callers|callees` (default `both`), `--depth N` (default `2`), `--limit N` (default `40`), `--lsp`, `--format compact|json`.
+- Reports explicit `resolution_mode`: `ast-syntax-name-matched` / `heuristic-regex-name-matched` by default, or `type-checked-lsp` when `--lsp` queries an installed local LSP server (`typescript-language-server`, `pyright-langserver`, `rust-analyzer`, `gopls`) with automatic index fallback.
+
 ### `changed <repo>`
 - `--base <ref>` (default `HEAD`): Lists git-changed files (handles spaces & Unicode via `core.quotepath=false`, automatically excludes `.agent-index/` and `.agent-state/`).
 

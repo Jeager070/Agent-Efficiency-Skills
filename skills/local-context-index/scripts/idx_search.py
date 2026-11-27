@@ -324,10 +324,20 @@ def format_compact_search(hits: List[Dict[str, Any]]) -> str:
     return "\n".join(out)
 
 
-def call_graph(repo: Path, symbol: str, direction: str = "both", depth: int = 2, limit: int = 40) -> Dict[str, Any]:
-    """Query symbol-level callers and callees from the static call graph."""
+def call_graph(
+    repo: Path,
+    symbol: str,
+    direction: str = "both",
+    depth: int = 2,
+    limit: int = 40,
+    *,
+    use_lsp: bool = False,
+    lsp_server_cmd: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """Query symbol-level callers and callees from the static call graph (with optional `--lsp` type-checked refs)."""
+    repo_r = repo.resolve()
     norm = symbol.replace("::", ".").strip()
-    db, _ = db_open(repo.resolve(), read_only=True)
+    db, _ = db_open(repo_r, read_only=True)
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "calls" not in tables:
         db.close()
@@ -335,7 +345,7 @@ def call_graph(repo: Path, symbol: str, direction: str = "both", depth: int = 2,
 
     # Resolve target definitions
     defs = db.execute(
-        "SELECT path, name, qualified_name, line, end_line FROM symbols WHERE LOWER(qualified_name)=LOWER(?) OR LOWER(name)=LOWER(?) ORDER BY CASE WHEN LOWER(qualified_name)=LOWER(?) THEN 0 ELSE 1 END, path, line LIMIT 10",
+        "SELECT path, name, qualified_name, line, end_line, signature FROM symbols WHERE LOWER(qualified_name)=LOWER(?) OR LOWER(name)=LOWER(?) ORDER BY CASE WHEN LOWER(qualified_name)=LOWER(?) THEN 0 ELSE 1 END, path, line LIMIT 10",
         (norm, norm, norm),
     ).fetchall()
 
@@ -396,16 +406,57 @@ def call_graph(repo: Path, symbol: str, direction: str = "both", depth: int = 2,
 
     callers = bfs_callers(max(1, depth)) if direction in ("both", "callers") else []
     callees = bfs_callees(max(1, depth)) if direction in ("both", "callees") else []
-    db.close()
+
     from idx_parsers import treesitter_available
     def_paths = [r[0] for r in defs]
     if treesitter_available() or (def_paths and all(p.endswith((".py", ".pyi")) for p in def_paths)):
         confidence = "ast"
+        resolution_mode = "ast-syntax-name-matched"
     else:
         confidence = "heuristic"
-    return {
+        resolution_mode = "heuristic-regex-name-matched"
+
+    lsp_info: Optional[Dict[str, Any]] = None
+    if use_lsp and defs and direction in ("both", "callers"):
+        from idx_lsp import query_lsp_references
+        d0_path, d0_name, d0_qname, d0_line, _d0_end, _d0_sig = defs[0]
+        target_fp = repo_r / d0_path
+        char_col = 0
+        if target_fp.is_file():
+            f_lines = target_fp.read_text(encoding="utf-8", errors="replace").splitlines()
+            if 1 <= d0_line <= len(f_lines):
+                idx_col = f_lines[d0_line - 1].find(d0_name)
+                if idx_col >= 0:
+                    char_col = idx_col
+        lsp_res = query_lsp_references(repo_r, d0_path, d0_line, char_col, server_cmd=lsp_server_cmd)
+        if lsp_res.get("available"):
+            lsp_callers: List[Dict[str, Any]] = []
+            for loc in lsp_res.get("locations", [])[:limit]:
+                lp, lno = loc["path"], loc["line"]
+                enc = db.execute(
+                    "SELECT qualified_name FROM symbols WHERE path=? AND line <= ? AND end_line >= ? ORDER BY (end_line - line) ASC LIMIT 1",
+                    (lp, lno, lno),
+                ).fetchone()
+                lsp_callers.append({
+                    "caller_path": lp,
+                    "caller_symbol": enc[0] if enc else f"{Path(lp).stem}:L{lno}",
+                    "line": lno,
+                    "calls": d0_qname,
+                    "depth": 1,
+                    "source": "lsp",
+                })
+            callers = lsp_callers
+            confidence = "lsp"
+            resolution_mode = "type-checked-lsp"
+            lsp_info = {"used": True, "server": lsp_res.get("server"), "references_count": len(lsp_callers)}
+        else:
+            lsp_info = {"used": False, "fallback_reason": lsp_res.get("reason", "LSP unavailable")}
+
+    db.close()
+    res: Dict[str, Any] = {
         "symbol": symbol,
         "analysis_confidence": confidence,
+        "resolution_mode": resolution_mode,
         "definitions": [{"path": r[0], "qualified_name": r[2], "lines": f"{r[3]}-{r[4]}"} for r in defs],
         "direction": direction,
         "depth": max(1, depth),
@@ -414,12 +465,25 @@ def call_graph(repo: Path, symbol: str, direction: str = "both", depth: int = 2,
         "callers": callers,
         "callees": callees,
     }
+    if lsp_info is not None:
+        res["lsp"] = lsp_info
+    return res
 
 
 def format_compact_callgraph(cg: Dict[str, Any]) -> str:
     conf = cg.get("analysis_confidence", "heuristic")
-    note = " [heuristic — install tree-sitter-language-pack for full non-Python AST]" if conf == "heuristic" else " [ast]"
+    rmode = cg.get("resolution_mode") or ("ast-syntax-name-matched" if conf == "ast" else ("type-checked-lsp" if conf == "lsp" else "heuristic-regex-name-matched"))
+    if conf == "lsp":
+        srv = (cg.get("lsp") or {}).get("server", "lsp")
+        note = f" [lsp:{srv} · type-checked semantic references]"
+    elif conf == "ast":
+        note = " [ast-syntax · name-matched, not type-checked; pass --lsp for semantic resolution]"
+    else:
+        note = " [heuristic · name-matched, not type-checked; pass --lsp or install tree-sitter-language-pack]"
     out = [f"CallGraph: {cg['symbol']} (callers={cg['callers_count']}, callees={cg['callees_count']}){note}"]
+    lsp_fb = (cg.get("lsp") or {}).get("fallback_reason")
+    if lsp_fb:
+        out.append(f"  [LSP fallback -> {rmode}] {lsp_fb}")
     for d in cg.get("definitions", [])[:4]:
         out.append(f"  [def] {d['path']}:L{d['lines']} {d['qualified_name']}")
     if cg.get("callers"):

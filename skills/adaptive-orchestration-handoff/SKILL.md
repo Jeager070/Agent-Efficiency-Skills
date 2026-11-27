@@ -31,8 +31,8 @@ description: Use when resuming work, before context compaction, handing off betw
      `agent_state.py checkpoint <repo> --note "..." [--cmd "<test>" --exit-code 0]`
    - **IDE token-waste, repeat-read, USD cost & trend audit** (read-only across Antigravity/Claude/Codex/Gemini/Cursor/OpenCode/Cline transcripts):
      `agent_state.py audit-sessions --source auto --limit 6` *(or visual `ae audit`)*
-   - **Always-on context bloat, MCP schema tax & cache-buster doctor** (read-only):
-     `python3 <skill-dir>/scripts/context_doctor.py <repo>` *(or `ae doctor` / `ae savings --statusline`)*
+   - **Always-on context bloat, top-10 skills & safe pruning** (read-only by default):
+     `python3 <skill-dir>/scripts/context_doctor.py <repo>` *(or `ae doctor` / `ae doctor --prune --apply` / `ae savings --statusline`)*
    - Granular logs when needed: `record-inspection`, `record-attempt` (`worked|failed|rejected`), `decision` (`--supersedes D-001`), `record-check`.
 3. **Finish or hand off cleanly**:
    - Lifecycle: `block`, `cancel`, `reopen`, `switch`, `prune`.

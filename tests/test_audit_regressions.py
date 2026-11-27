@@ -465,15 +465,17 @@ class TestAuditRegressionsMCPHooksInstaller(unittest.TestCase):
             self.assertEqual(len(merged2["hooks"]["SessionStart"]), 2)
             self.assertIn("echo keep-me", json.dumps(merged2["hooks"]["SessionStart"]))
 
-            # Gemini CLI official nested schema + valid JSON stdout on execution
+            # Gemini CLI official nested schema + valid JSON stdout on execution (SessionStart injects ae resume context!)
             gem = setup_hooks.generate_runtime_hooks("gemini", base)
             self.assertIn("hooks", gem["config"]["hooks"]["SessionStart"][0])
             self.assertEqual(gem["config"]["hooks"]["AfterTool"][0]["matcher"], "write_file|replace")
-            cmd_brief = gem["config"]["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            cmd_resume = gem["config"]["hooks"]["SessionStart"][0]["hooks"][0]["command"]
             cmd_idx = gem["config"]["hooks"]["AfterTool"][0]["hooks"][0]["command"]
-            r1 = subprocess.run(cmd_brief, shell=True, capture_output=True, text=True, check=True)
+            r1 = subprocess.run(cmd_resume, shell=True, capture_output=True, text=True, check=True)
             r2 = subprocess.run(cmd_idx, shell=True, capture_output=True, text=True, check=True)
-            self.assertEqual(json.loads(r1.stdout), {})
+            j1 = json.loads(r1.stdout)
+            self.assertIn("hookSpecificOutput", j1)
+            self.assertIn("Project Map", j1["hookSpecificOutput"]["additionalContext"])
             self.assertEqual(json.loads(r2.stdout), {})
 
     def test_installer_verify_uninstall_and_standalone_mcp(self):

@@ -15,6 +15,7 @@ SKILLS_DIR = ROOT / "skills"
 MCP_SRC = ROOT / "mcp" / "server.py"
 CLI_SRC = ROOT / "scripts" / "ae_cli.py"
 PRETOOL_SRC = ROOT / "scripts" / "pretool_hook.py"
+MANAGE_SRC = ROOT / "scripts" / "ae_manage.py"
 RULES_SRC = ROOT / "rules" / "AGENT_RULES.md"
 DEFAULT_MCP_TARGET = Path.home() / ".agent-efficiency" / "mcp"
 DEFAULT_HOOKS_TARGET = Path.home() / ".agent-efficiency" / "hooks"
@@ -203,9 +204,9 @@ def install_skills(
                 cmd_shim.write_text(f'@echo off\r\n"{sys.executable}" "%~dp0{cli_dst.name}" %*\r\n', encoding="utf-8")
         cli_installed = str(cli_dst)
         actions.append({"skill": "ae-cli", "action": f"{'would_' if dry_run else ''}install_cli", "target": cli_installed})
-        # Also install standalone pretool_hook.py alongside CLI so runtime hooks work even if source repo moves
+        # Also install standalone pretool_hook.py & ae_manage.py alongside CLI so hooks/uninstall work even if source repo moves
+        hooks_dir = (cli_dst.parent.parent / "share" / "agent-efficiency" / "hooks") if str(cli_target) != str(DEFAULT_CLI_TARGET) else DEFAULT_HOOKS_TARGET
         if PRETOOL_SRC.is_file():
-            hooks_dir = (cli_dst.parent.parent / "share" / "agent-efficiency" / "hooks") if str(cli_target) != str(DEFAULT_CLI_TARGET) else DEFAULT_HOOKS_TARGET
             pt_dst = hooks_dir.expanduser().resolve() / "pretool_hook.py"
             if not dry_run:
                 pt_dst.parent.mkdir(parents=True, exist_ok=True)
@@ -213,6 +214,13 @@ def install_skills(
                 pt_dst.chmod(0o755)
             hooks_installed = str(pt_dst)
             actions.append({"skill": "pretool-hook", "action": f"{'would_' if dry_run else ''}install_hook", "target": hooks_installed})
+        if MANAGE_SRC.is_file():
+            mg_dst = hooks_dir.expanduser().resolve() / "ae_manage.py"
+            if not dry_run:
+                mg_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(MANAGE_SRC, mg_dst)
+                mg_dst.chmod(0o755)
+            actions.append({"skill": "ae-manage", "action": f"{'would_' if dry_run else ''}install_manage", "target": str(mg_dst)})
 
     rules_installed: Optional[str] = None
     if install_rules and RULES_SRC.is_file():

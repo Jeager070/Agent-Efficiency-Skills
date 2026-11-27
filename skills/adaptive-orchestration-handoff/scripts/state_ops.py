@@ -81,7 +81,24 @@ def handle_readonly(repo: Path, args: Any) -> int:
             include_map=not getattr(args, "no_map", False),
             auto_index=bool(getattr(args, "auto_index", False)),
         )
-        if args.format == "json":
+        has_signal = bool(
+            ss.get("initialized")
+            or ss.get("index", {}).get("indexed")
+            or ss.get("recent_git", {}).get("is_git")
+            or ss.get("brief", {}).get("has_task")
+            or ss.get("brief", {}).get("has_checkpoint")
+        )
+        if args.format == "claude-hook":
+            payload = (
+                {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ss["markdown"]}}
+                if has_signal
+                else {}
+            )
+            print(json.dumps(payload, ensure_ascii=False))
+        elif args.format == "gemini-hook":
+            payload = {"hookSpecificOutput": {"additionalContext": ss["markdown"]}} if has_signal else {}
+            print(json.dumps(payload, ensure_ascii=False))
+        elif args.format == "json":
             print(json.dumps(ss, indent=2, ensure_ascii=False))
         else:
             print(ss["markdown"], end="")

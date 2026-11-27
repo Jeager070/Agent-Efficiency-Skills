@@ -14,7 +14,9 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -40,8 +42,14 @@ _DYNAMIC_INCLUDE_RE = re.compile(
 _DEFAULT_MCP_SCHEMA_TOKENS = 650
 _AE_MCP_PROFILE_TOKENS = {"core": 622, "ide": 1200, "full": 3274}
 _RULES_MARKER = "<!-- agent-efficiency:start -->"
+_AE_OWN_SKILLS = {"local-context-index", "adaptive-orchestration-handoff", "prompt-cache-manager"}
 _AST_EXTS = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".go", ".rs", ".java", ".kt", ".swift"}
 _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".next", "target", ".agent-index", ".agent-state"}
+
+
+def _box_row(text: str, width: int = 62) -> str:
+    clipped = text if len(text) <= width else (text[: max(1, width - 1)] + "…")
+    return f"│{clipped:<{width}}│"
 
 
 def _bar(fraction: float, width: int = 16) -> str:
@@ -156,10 +164,8 @@ def _extract_frontmatter_desc(skill_md: Path) -> Tuple[str, str]:
     return name, desc
 
 
-def _scan_skills_overhead(home: Path, include_global: bool) -> Dict[str, Any]:
-    if not include_global:
-        return {"directories": [], "total_skills": 0, "unique_skills": 0, "always_on_tokens_est": 0, "heaviest_skills": []}
-    skill_roots = [
+def _skill_roots(home: Path) -> List[Tuple[str, Path]]:
+    return [
         ("claude", home / ".claude" / "skills"),
         ("gemini", home / ".gemini" / "config" / "skills"),
         ("codex", home / ".codex" / "skills"),
@@ -167,9 +173,16 @@ def _scan_skills_overhead(home: Path, include_global: bool) -> Dict[str, Any]:
         ("agents", home / ".agents" / "skills"),
         ("opencode", home / ".config" / "opencode" / "skills"),
         ("windsurf", home / ".codeium" / "windsurf" / "skills"),
+        ("copilot", home / ".copilot" / "skills"),
     ]
+
+
+def _scan_skills_overhead(home: Path, include_global: bool) -> Dict[str, Any]:
+    if not include_global:
+        return {"directories": [], "total_skills": 0, "unique_skills": 0, "always_on_tokens_est": 0, "heaviest_skills": []}
+    skill_roots = _skill_roots(home)
     dirs_summary: List[Dict[str, Any]] = []
-    unique_by_name: Dict[str, int] = {}
+    unique_by_name: Dict[str, Dict[str, Any]] = {}
     max_dir_tok = 0
     for label, sdir in skill_roots:
         if not sdir.is_dir():
@@ -185,15 +198,52 @@ def _scan_skills_overhead(home: Path, include_global: bool) -> Dict[str, Any]:
                     continue
                 sname, desc = _extract_frontmatter_desc(smd)
                 dtok = estimate_tokens(f"{sname}: {desc}")
+                disp_dir = f"~/{child.relative_to(home).as_posix()}"
+                disp_md = f"~/{smd.relative_to(home).as_posix()}"
                 count += 1
                 dir_tok += dtok
-                unique_by_name[sname] = max(unique_by_name.get(sname, 0), dtok)
+                prev = unique_by_name.get(sname)
+                if prev is None or dtok > prev["tokens_est"]:
+                    locs = list(prev["locations"]) if prev else []
+                    abs_locs = list(prev["abs_paths"]) if prev else []
+                    if disp_dir not in locs:
+                        locs.append(disp_dir)
+                    if str(child) not in abs_locs:
+                        abs_locs.append(str(child))
+                    unique_by_name[sname] = {
+                        "name": sname,
+                        "dir_name": child.name,
+                        "tokens_est": dtok,
+                        "chars": len(desc),
+                        "runtime": label,
+                        "display_path": disp_md,
+                        "display_dir": disp_dir,
+                        "locations": locs,
+                        "abs_paths": abs_locs,
+                    }
+                else:
+                    if disp_dir not in prev["locations"]:
+                        prev["locations"].append(disp_dir)
+                    if str(child) not in prev["abs_paths"]:
+                        prev["abs_paths"].append(str(child))
         except OSError:
             continue
         if count > 0:
             max_dir_tok = max(max_dir_tok, dir_tok)
             dirs_summary.append({"runtime": label, "dir": f"~/{sdir.relative_to(home).as_posix()}", "skills": count, "tokens_est": dir_tok})
-    heaviest = [{"name": k, "tokens_est": v} for k, v in sorted(unique_by_name.items(), key=lambda kv: (-kv[1], kv[0]))[:6]]
+    heaviest_full = sorted(unique_by_name.values(), key=lambda item: (-item["tokens_est"], item["name"]))
+    heaviest = [
+        {
+            "name": item["name"],
+            "tokens_est": item["tokens_est"],
+            "chars": item["chars"],
+            "runtime": item["runtime"],
+            "display_path": item["display_path"],
+            "display_dir": item["display_dir"],
+            "locations": item["locations"],
+        }
+        for item in heaviest_full[:10]
+    ]
     return {
         "directories": dirs_summary,
         "total_skills": sum(d["skills"] for d in dirs_summary),
@@ -201,6 +251,132 @@ def _scan_skills_overhead(home: Path, include_global: bool) -> Dict[str, Any]:
         # A single IDE runtime loads its own skills dir; report peak single-runtime load as always-on cost
         "always_on_tokens_est": max_dir_tok,
         "heaviest_skills": heaviest,
+        "_all_skills": heaviest_full,
+    }
+
+
+def prune_skills(
+    *,
+    home: Optional[Path] = None,
+    skill_names: Sequence[str] = (),
+    top_n: int = 0,
+    min_tokens: int = 0,
+    apply: bool = False,
+    restore: Sequence[str] = (),
+) -> Dict[str, Any]:
+    """Safely archive heavy/unused installed skills into `~/.agent-efficiency/archived-skills/` (dry-run by default)."""
+    home_r = (home or Path.home()).expanduser().resolve()
+    archive_root = home_r / ".agent-efficiency" / "archived-skills"
+    manifest_path = archive_root / "manifest.json"
+
+    def _load_manifest() -> Dict[str, Any]:
+        if manifest_path.is_file():
+            try:
+                data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+        return {"archived": []}
+
+    if restore:
+        wanted_r = {r.strip() for r in restore if r and r.strip()}
+        man = _load_manifest()
+        restored: List[Dict[str, str]] = []
+        remaining: List[Dict[str, Any]] = []
+        for entry in man.get("archived", []):
+            if entry.get("name") in wanted_r or entry.get("dir_name") in wanted_r:
+                arch_p = Path(entry["archive_path"])
+                orig_p = Path(entry["original_path"])
+                if arch_p.is_dir() and not orig_p.exists():
+                    if apply:
+                        orig_p.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(arch_p), str(orig_p))
+                    restored.append({
+                        "name": entry.get("name", ""),
+                        "from": str(arch_p),
+                        "to": str(orig_p),
+                        "action": "restored" if apply else "would_restore",
+                    })
+                    if not apply:
+                        remaining.append(entry)
+                    continue
+            remaining.append(entry)
+        if apply and restored:
+            archive_root.mkdir(parents=True, exist_ok=True)
+            manifest_path.write_text(json.dumps({"archived": remaining}, indent=2) + "\n", encoding="utf-8")
+        return {"mode": "restore", "apply": apply, "count": len(restored), "actions": restored}
+
+    skills_info = _scan_skills_overhead(home_r, include_global=True)
+    all_sk = [s for s in skills_info.get("_all_skills", []) if s["name"] not in _AE_OWN_SKILLS and s["dir_name"] not in _AE_OWN_SKILLS]
+
+    wanted_names = {n.strip().lower() for n in skill_names if n and n.strip()}
+    selected: List[Dict[str, Any]] = []
+    if wanted_names:
+        selected = [s for s in all_sk if s["name"].lower() in wanted_names or s["dir_name"].lower() in wanted_names]
+    elif min_tokens > 0:
+        selected = [s for s in all_sk if int(s["tokens_est"]) >= min_tokens]
+        if top_n > 0:
+            selected = selected[:top_n]
+    else:
+        n_take = top_n if top_n > 0 else 5
+        selected = all_sk[:n_take]
+
+    actions: List[Dict[str, Any]] = []
+    man = _load_manifest()
+    ts_tag = time.strftime("%Y%m%d-%H%M%S")
+    tokens_reclaimed = 0
+
+    for item in selected:
+        tokens_reclaimed += int(item["tokens_est"])
+        for abs_str in item["abs_paths"]:
+            src = Path(abs_str)
+            if not src.is_dir():
+                continue
+            rt_name = item["runtime"]
+            for r_lbl, r_root in _skill_roots(home_r):
+                try:
+                    src.relative_to(r_root)
+                    rt_name = r_lbl
+                    break
+                except ValueError:
+                    continue
+            dst = archive_root / rt_name / src.name
+            if dst.exists():
+                dst = archive_root / rt_name / f"{src.name}-{ts_tag}"
+            if apply:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dst))
+                man["archived"].append({
+                    "name": item["name"],
+                    "dir_name": src.name,
+                    "runtime": rt_name,
+                    "tokens_est": int(item["tokens_est"]),
+                    "original_path": str(src),
+                    "archive_path": str(dst),
+                    "archived_at": ts_tag,
+                })
+            actions.append({
+                "name": item["name"],
+                "runtime": rt_name,
+                "tokens_est": int(item["tokens_est"]),
+                "from": str(src),
+                "to": str(dst),
+                "action": "archived" if apply else "would_archive",
+            })
+
+    if apply and actions:
+        archive_root.mkdir(parents=True, exist_ok=True)
+        manifest_path.write_text(json.dumps(man, indent=2) + "\n", encoding="utf-8")
+
+    return {
+        "mode": "prune",
+        "apply": apply,
+        "archive_dir": str(archive_root),
+        "selected_skills": len(selected),
+        "directories_affected": len(actions),
+        "tokens_reclaimed_est": tokens_reclaimed,
+        "actions": actions,
     }
 
 
@@ -341,6 +517,7 @@ def run_doctor(
 
     rules_files, has_ae_rules = _scan_rules_files(repo_r, home_r, include_global=include_global)
     skills = _scan_skills_overhead(home_r, include_global=include_global)
+    skills.pop("_all_skills", None)
     mcp = _scan_mcp_overhead(repo_r, home_r, include_global=include_global)
     hygiene = _scan_repo_hygiene(repo_r)
 
@@ -418,11 +595,13 @@ def run_doctor(
 
     if skills_tok > 1800:
         score -= min(15, (skills_tok - 1800) // 400 + 4)
+        top_names = ", ".join(f"{s['name']}(~{s['tokens_est']})" for s in skills.get("heaviest_skills", [])[:3])
+        top_hint = f" [heaviest: {top_names}]" if top_names else ""
         findings.append({
             "severity": "medium",
             "area": "skills",
-            "message": f"Installed skill descriptions consume ~{skills_tok:,} always-on tokens ({skills['unique_skills']} skills).",
-            "fix": "Prune unused skills or trim verbose `description:` frontmatter lines (<200 chars).",
+            "message": f"Installed skill descriptions consume ~{skills_tok:,} always-on tokens ({skills['unique_skills']} skills){top_hint}.",
+            "fix": "Archive unused heavy skills safely via `ae doctor --prune --top 10` (dry-run; add `--apply` to archive) or trim `description:` (<200 chars).",
         })
 
     if hygiene["file_count_scanned"] >= 15 and not hygiene["has_index"]:
@@ -488,11 +667,16 @@ def format_doctor_card(rep: Dict[str, Any]) -> str:
     grade = rep["grade"]
     repo_name = Path(rep["repo"]).name
 
+    hdr_right = f"Grade {grade} ({score:>3}/100)"
+    max_name = max(8, 62 - len("  AgentEfficiency Doctor ·  ") - len(hdr_right) - 1)
+    r_disp = repo_name if len(repo_name) <= max_name else (repo_name[: max_name - 1] + "…")
+    hdr_row = f"  AgentEfficiency Doctor · {r_disp:<{max_name}} {hdr_right}"
+
     lines = [
         "┌──────────────────────────────────────────────────────────────┐",
-        f"│  AgentEfficiency Doctor · {repo_name:<22} Grade {grade} ({score:>3}/100) │",
+        _box_row(hdr_row),
         "├──────────────────────────────────────────────────────────────┤",
-        f"│  Always-On Tax : ~{_fmt_tok(ao['total']):>6} tok/turn  (~${ao['est_monthly_overhead_usd']:.2f}/mo @ 880 turns)    │",
+        _box_row(f"  Always-On Tax : ~{_fmt_tok(ao['total']):>6} tok/turn  (~${ao['est_monthly_overhead_usd']:.2f}/mo @ 880 turns)"),
         "├──────────────────────────────────────────────────────────────┤",
     ]
     for label, val in (
@@ -502,9 +686,16 @@ def format_doctor_card(rep: Dict[str, Any]) -> str:
     ):
         bar = _bar(val / tot if ao["total"] > 0 else 0.0, width=18)
         pct = round((val / tot) * 100) if ao["total"] > 0 else 0
-        row = f"  {label} {bar} ~{_fmt_tok(val):>6} tok ({pct:>2}%)"
-        lines.append(f"│{row:<62}│")
+        lines.append(_box_row(f"  {label} {bar} ~{_fmt_tok(val):>6} tok ({pct:>2}%)"))
     lines.append("└──────────────────────────────────────────────────────────────┘")
+
+    heaviest = rep.get("skills", {}).get("heaviest_skills", [])
+    if heaviest:
+        lines.append("")
+        lines.append(f"Top {len(heaviest)} Skill Token Consumers (always-on frontmatter):")
+        for idx, sk in enumerate(heaviest[:10], start=1):
+            p_disp = sk.get("display_path") or ""
+            lines.append(f"  {idx:>2}. {sk['name']:<28} ~{sk['tokens_est']:>4} tok  {p_disp}")
 
     if rep["findings"]:
         lines.append("")
@@ -526,6 +717,11 @@ def format_doctor_compact(rep: Dict[str, Any]) -> str:
         f"- Always-on overhead: ~{ao['total']:,} tok/turn (rules={ao['rules']:,}, skills={ao['skills']:,}, mcp={ao['mcp_schemas']:,}; ~${ao['est_monthly_overhead_usd']:.2f}/mo)",
         f"- Repo readiness: index={'yes' if rep['repo_hygiene']['has_index'] else 'no'}, git_exclude={'yes' if rep['repo_hygiene']['has_git_exclude'] else 'no'}, tree_sitter={'yes' if rep['repo_hygiene']['tree_sitter_installed'] else 'no'}",
     ]
+    heaviest = rep.get("skills", {}).get("heaviest_skills", [])
+    if heaviest:
+        out.append("## Top Skill Token Consumers")
+        for idx, sk in enumerate(heaviest[:10], start=1):
+            out.append(f"{idx}. `{sk['name']}` (~{sk['tokens_est']} tok) — `{sk.get('display_path', '')}`")
     if rep["findings"]:
         out.append("## Findings")
         for f in rep["findings"]:
@@ -539,8 +735,36 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("repo", nargs="?", type=Path, default=Path.cwd())
     ap.add_argument("--repo-only", action="store_true", help="Inspect only repository-local files (skip ~/.claude, ~/.gemini, etc.)")
     ap.add_argument("--home", type=Path, default=None, help="Override home directory (useful for testing)")
+    ap.add_argument("--prune", action="store_true", help="Safely archive heavy/unused non-AE skills (dry-run by default; pass --apply to move)")
+    ap.add_argument("--prune-skills", default="", help="Comma-separated skill names to archive with --prune")
+    ap.add_argument("--prune-top", type=int, default=5, help="Archive top N heaviest non-AE skills when --prune is used without --prune-skills")
+    ap.add_argument("--min-tokens", type=int, default=0, help="Only prune skills consuming >= N description tokens")
+    ap.add_argument("--restore", default="", help="Restore previously archived skill(s) (comma-separated, pass --apply to execute)")
+    ap.add_argument("--apply", action="store_true", help="Execute --prune / --restore file moves (without --apply, dry-run preview only)")
     ap.add_argument("--format", choices=["card", "compact", "json"], default="card")
     args = ap.parse_args(argv)
+
+    if args.prune or args.restore:
+        res = prune_skills(
+            home=args.home,
+            skill_names=[x.strip() for x in args.prune_skills.split(",") if x.strip()],
+            top_n=args.prune_top,
+            min_tokens=args.min_tokens,
+            apply=args.apply,
+            restore=[x.strip() for x in args.restore.split(",") if x.strip()],
+        )
+        if args.format == "json":
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            mode_lbl = "APPLIED" if res["apply"] else "DRY-RUN (pass --apply to archive/restore)"
+            print(f"# AgentEfficiency Skill {res['mode'].title()} [{mode_lbl}]")
+            if res["mode"] == "prune":
+                print(f"- Archive dir: `{res.get('archive_dir')}` | Skills: {res['selected_skills']} | Reclaimed: ~{res['tokens_reclaimed_est']:,} tok/turn")
+            for act in res["actions"]:
+                print(f"- [{act['action']}] `{act.get('name', '')}` ({act.get('runtime', '')}): {act['from']} -> {act['to']}")
+            if not res["actions"]:
+                print("- No matching non-AE skills found.")
+        return 0
 
     rep = run_doctor(args.repo, home=args.home, include_global=not args.repo_only)
     if args.format == "json":

@@ -59,16 +59,21 @@ def _resolve_skills_dir() -> Path:
     )
 
 
-def _resolve_scripts_dir() -> Optional[Path]:
+def _resolve_scripts_dir(required_file: Optional[str] = None) -> Optional[Path]:
     here = Path(__file__).resolve()
     parent_root = here.parents[1] if len(here.parents) > 1 else here.parent
-    for cand in (
+    cands = (
         here.parent,
+        here.parent.parent / "share" / "agent-efficiency" / "hooks",
         parent_root / "scripts",
         parent_root / "agent_efficiency" / "_bundle" / "scripts",
         Path.home() / ".agent-efficiency" / "hooks",
-    ):
-        if (cand / "pretool_hook.py").is_file() or (cand / "ae_init.py").is_file():
+    )
+    for cand in cands:
+        if required_file:
+            if (cand / required_file).is_file():
+                return cand
+        elif (cand / "pretool_hook.py").is_file() or (cand / "ae_init.py").is_file() or (cand / "ae_manage.py").is_file():
             return cand
     return None
 
@@ -78,13 +83,15 @@ def _usage() -> str:
         f"ae {AE_VERSION} — AgentEfficiency CLI (defaults <repo> to cwd; override with `-C <dir>`)\n\n"
         "Onboarding, Diagnostics & Telemetry:\n"
         "  ae init [--hooks] [--auto-wrap] [--mcp] 1-command IDE setup (auto-detects clients)\n"
+        "  ae install-status [--format card|json]  Show active skills, rules, hooks & MCP setup\n"
+        "  ae uninstall [--dry-run] [--purge-repo-state]  Cleanly remove rules, hooks, skills & CLI\n"
         "  ae audit [--limit 6 --format card]      Visual IDE transcript audit (waste, $, trend)\n"
-        "  ae doctor [--repo-only --format card]   Audit always-on context bloat, MCP tax & secrets\n"
+        "  ae doctor [--prune] [--apply]           Audit bloat, top-10 skills, cache-busters & prune\n"
         "  ae savings [--days 7] [--statusline]    Show recorded token & USD savings receipt\n"
-        "  ae rules-snippet                        Print 6-line workflow rules snippet\n"
+        "  ae rules-snippet                        Print workflow rules snippet\n"
         "\nContext Index:\n"
         "  ae index [--force]                      Incrementally index repo & update PROJECT_MAP.md\n"
-        "  ae status [--check-stale]               Index stats & staleness check\n"
+        "  ae status [--check-stale | --setup]     Index stats (or pass `--setup` for install status)\n"
         "  ae map [--max-tokens N]                 Print compact PROJECT_MAP.md\n"
         "  ae search <query> [flags]               FTS5 + identifier-split search (compact default)\n"
         "  ae symbols [pattern] [flags]            List/search extracted symbols\n"
@@ -213,8 +220,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     cmd, tail = rest[0], rest[1:]
 
     if cmd == "init":
-        sdir = _resolve_scripts_dir()
-        if sdir is None or not (sdir / "ae_init.py").is_file():
+        sdir = _resolve_scripts_dir("ae_init.py")
+        if sdir is None:
             raise SystemExit("`ae init` requires the full AgentEfficiency package or repository checkout.")
         if str(sdir) not in sys.path:
             sys.path.insert(0, str(sdir))
@@ -222,11 +229,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         forwarded = _maybe_insert_repo(tail, repo, explicit_repo, allow_positional_dir=True) if explicit_repo else tail
         return int(ae_init.main(forwarded))
 
+    if cmd in ("uninstall", "install-status") or (cmd == "status" and "--setup" in tail):
+        sdir = _resolve_scripts_dir("ae_manage.py")
+        if sdir is None:
+            raise SystemExit(f"`ae {cmd}` requires scripts/ae_manage.py (re-run `ae init` or `install.py --install-cli`).")
+        if str(sdir) not in sys.path:
+            sys.path.insert(0, str(sdir))
+        import ae_manage  # type: ignore[import-not-found]
+        sub_name = "uninstall" if cmd == "uninstall" else "status"
+        clean_tail = [t for t in tail if t != "--setup"]
+        forwarded = _maybe_insert_repo(clean_tail, repo, explicit_repo, allow_positional_dir=True)
+        return int(ae_manage.main([sub_name, *forwarded]))
+
     if cmd == "hook":
         if not tail or tail[0] != "pretool":
             raise SystemExit("Usage: ae hook pretool [--client claude|gemini] [--mode hint|rewrite] [--repo <dir>]")
-        sdir = _resolve_scripts_dir()
-        if sdir is None or not (sdir / "pretool_hook.py").is_file():
+        sdir = _resolve_scripts_dir("pretool_hook.py")
+        if sdir is None:
             raise SystemExit("pretool_hook.py not found. Re-run `ae init` or `install.py --install-cli`.")
         if str(sdir) not in sys.path:
             sys.path.insert(0, str(sdir))

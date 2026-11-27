@@ -266,15 +266,16 @@ class TestRiskHardening(unittest.TestCase):
 
     def test_5_e2e_llm_ab_harness_and_real_benchmark_warning_fidelity(self):
         rep = eval_llm_ab.run_ab_eval(mode="mock")
-        self.assertEqual(rep["summary"]["baseline"]["tasks"], 5)
+        self.assertEqual(rep["summary"]["baseline"]["tasks"], 6)
         self.assertEqual(rep["summary"]["baseline"]["solve_rate_pct"], 100.0)
         self.assertEqual(rep["summary"]["ae"]["solve_rate_pct"], 100.0)
         self.assertGreater(rep["summary"]["input_token_reduction_pct"], 30.0)
-        self.assertGreaterEqual(rep["summary"]["ae"]["total_escalations"], 2)
+        self.assertGreaterEqual(rep["summary"]["ae"]["total_escalations"], 3)
         md = eval_llm_ab.format_markdown(rep)
         self.assertIn("End-to-End A/B Coding Evaluation", md)
         self.assertIn("fixture_warning_bug", md)
         self.assertIn("module_constant_side_effect", md)
+        self.assertIn("ts_di_config_bug", md)
 
         # Real-repo benchmark now also verifies distant fixture warning preservation!
         rb = benchmark_efficiency.run_real_repo_benchmark(ROOT)

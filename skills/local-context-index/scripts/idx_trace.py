@@ -520,9 +520,11 @@ def find_affected_tests(
     selected_paths = [a["path"] for a in affected]
     from idx_parsers import treesitter_available
     conf = "ast" if (treesitter_available() or (target_paths and all(p.endswith((".py", ".pyi")) for p in target_paths))) else "heuristic"
+    rmode = "ast-syntax-name-matched" if conf == "ast" else "heuristic-regex-name-matched"
     return {
         "changed_files": target_paths,
         "analysis_confidence": conf,
+        "resolution_mode": rmode,
         "affected_tests_count": len(affected),
         "total_test_files_in_repo": len(all_tests),
         "tests_skipped_count": max(0, len(all_tests) - len(affected)),
@@ -539,7 +541,7 @@ def format_compact_tests_for(res: Dict[str, Any]) -> str:
     if not res.get("affected_tests"):
         return f"No affected tests mapped for: {', '.join(res['changed_files'])} (total tests in repo: {res['total_test_files_in_repo']})."
     conf = res.get("analysis_confidence", "heuristic")
-    conf_note = " [ast]" if conf == "ast" else " [heuristic — run full suite before final commit]"
+    conf_note = " [ast-syntax · name-matched — verify final full suite]" if conf == "ast" else " [heuristic · name-matched — run full suite before final commit]"
     out = [
         f"# Affected Tests ({res['affected_tests_count']}/{res['total_test_files_in_repo']} test files, skipping {res['tests_skipped_count']}){conf_note}",
         f"Changed: {', '.join(res['changed_files'][:10])}",

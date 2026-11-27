@@ -105,7 +105,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-tokens", type=int, default=1400)
     p.add_argument("--auto-index", action="store_true", help="Build/refresh local index incrementally before loading PROJECT_MAP.md")
     p.add_argument("--no-map", action="store_true", help="Omit compact PROJECT_MAP.md excerpt")
-    p.add_argument("--format", choices=["md", "json"], default="md")
+    p.add_argument("--format", choices=["md", "json", "claude-hook", "gemini-hook"], default="md")
 
     p = sub.add_parser("update", help="Update task progress, files, tier, notes, or failure count")
     p.add_argument("repo", type=Path)

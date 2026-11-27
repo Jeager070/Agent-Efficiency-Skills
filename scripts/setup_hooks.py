@@ -158,12 +158,12 @@ def generate_runtime_hooks(
     pt_mode = "rewrite" if auto_wrap else "hint"
 
     if client == "claude":
-        brief_cmd = f"{py} {_shell_quote(str(st_script))} brief {_shell_quote(str(repo_r))}"
+        resume_cmd = f"{py} {_shell_quote(str(st_script))} session-start {_shell_quote(str(repo_r))} --auto-index --format claude-hook"
         index_cmd = f"{py} {_shell_quote(str(idx_script))} index {_shell_quote(str(repo_r))} --hook-format claude"
         cp_cmd = f"{py} {_shell_quote(str(st_script))} checkpoint {_shell_quote(str(repo_r))} --hook-format claude"
         pretool_cmd = f"{py} {_shell_quote(str(pt_script))} --client claude --mode {pt_mode} --repo {_shell_quote(str(repo_r))} --index-script {_shell_quote(str(idx_script))}"
         hooks_map: Dict[str, List[Dict[str, Any]]] = {
-            "SessionStart": [{"hooks": [{"type": "command", "command": brief_cmd}]}],
+            "SessionStart": [{"hooks": [{"type": "command", "command": resume_cmd}]}],
             "PostToolUse": [
                 {"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": index_cmd}]}
             ],
@@ -179,7 +179,7 @@ def generate_runtime_hooks(
             "config": {"hooks": hooks_map},
         }
     # Official Gemini CLI hook schema (nested matcher + hooks[] + strict JSON stdout protocol!)
-    brief_cmd = f"{py} {_shell_quote(str(st_script))} brief {_shell_quote(str(repo_r))} --format gemini-hook"
+    resume_cmd = f"{py} {_shell_quote(str(st_script))} session-start {_shell_quote(str(repo_r))} --auto-index --format gemini-hook"
     index_cmd = f"{py} {_shell_quote(str(idx_script))} index {_shell_quote(str(repo_r))} --hook-format gemini"
     cp_cmd = f"{py} {_shell_quote(str(st_script))} checkpoint {_shell_quote(str(repo_r))} --hook-format gemini"
     pretool_cmd = f"{py} {_shell_quote(str(pt_script))} --client gemini --mode {pt_mode} --repo {_shell_quote(str(repo_r))} --index-script {_shell_quote(str(idx_script))}"
@@ -188,7 +188,7 @@ def generate_runtime_hooks(
             {
                 "matcher": "startup",
                 "hooks": [
-                    {"name": "agent-efficiency-brief", "type": "command", "command": brief_cmd, "timeout": 5000}
+                    {"name": "agent-efficiency-resume", "type": "command", "command": resume_cmd, "timeout": 10000}
                 ],
             }
         ],

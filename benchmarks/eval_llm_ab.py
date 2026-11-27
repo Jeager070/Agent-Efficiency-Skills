@@ -262,6 +262,71 @@ def build_eval_tasks() -> List[EvalTask]:
         ),
     }
 
+    # Task 6: Multi-language TypeScript DI & interface config bug (works with `node` or stdlib fallback verifier)
+    t6_ts_helpers = "\n".join(
+        f"export function tsPad{i}(val: string): string {{\n  return `{i}:${{val.trim()}}`;\n}}\n"
+        for i in range(40)
+    )
+    t6_files = {
+        **common_filler,
+        "web/src/config.ts": (
+            "export interface RetryPolicy {\n"
+            "  maxAttempts: number;\n"
+            "  enforceTls: boolean;\n"
+            "}\n\n"
+            "export const DEFAULT_POLICY: RetryPolicy = {\n"
+            "  maxAttempts: 3,\n"
+            "  enforceTls: false, // Bug: must be true by default\n"
+            "};\n"
+        ),
+        "web/src/client.ts": (
+            "import { DEFAULT_POLICY, RetryPolicy } from './config';\n\n"
+            + t6_ts_helpers
+            + "\nexport class ApiTransport {\n"
+            "  private policy: RetryPolicy;\n"
+            "  constructor(policy: RetryPolicy = DEFAULT_POLICY) {\n"
+            "    this.policy = policy;\n"
+            "  }\n"
+            "  buildEndpoint(host: string): string {\n"
+            "    const scheme = this.policy.enforceTls ? 'https' : 'http';\n"
+            "    return `${scheme}://${host}`;\n"
+            "  }\n"
+            "}\n"
+        ),
+        "web/tests/client_test.py": (
+            "import re, shutil, subprocess, unittest\n"
+            "from pathlib import Path\n\n"
+            "class TestTsClient(unittest.TestCase):\n"
+            "    def test_default_policy_enforces_https(self):\n"
+            "        cfg = Path('web/src/config.ts').read_text(encoding='utf-8')\n"
+            "        cli = Path('web/src/client.ts').read_text(encoding='utf-8')\n"
+            "        node = shutil.which('node')\n"
+            "        if node:\n"
+            "            # Execute real Node.js ESM evaluation after stripping TypeScript annotations\n"
+            "            js_cfg = re.sub(r'export interface RetryPolicy \\{[\\s\\S]*?\\}\\s*', '', cfg)\n"
+            "            js_cfg = js_cfg.replace(': RetryPolicy =', ' =')\n"
+            "            js_cli = cli.replace(\"import { DEFAULT_POLICY, RetryPolicy } from './config'\", \"import { DEFAULT_POLICY } from './config.mjs'\")\n"
+            "            js_cli = re.sub(r'\\s*private policy: RetryPolicy;\\n', '\\n', js_cli)\n"
+            "            js_cli = js_cli.replace('policy: RetryPolicy = DEFAULT_POLICY', 'policy = DEFAULT_POLICY')\n"
+            "            js_cli = js_cli.replace('val: string): string', 'val)').replace('host: string): string', 'host)')\n"
+            "            Path('web/src/config.mjs').write_text(js_cfg, encoding='utf-8')\n"
+            "            Path('web/src/client.mjs').write_text(js_cli, encoding='utf-8')\n"
+            "            try:\n"
+            "                out = subprocess.check_output([\n"
+            "                    node, '--input-type=module', '-e',\n"
+            "                    \"import { ApiTransport } from './web/src/client.mjs'; console.log(new ApiTransport().buildEndpoint('api.acme.test'));\"\n"
+            "                ], text=True).strip()\n"
+            "                self.assertEqual(out, 'https://api.acme.test')\n"
+            "                return\n"
+            "            finally:\n"
+            "                Path('web/src/config.mjs').unlink(missing_ok=True)\n"
+            "                Path('web/src/client.mjs').unlink(missing_ok=True)\n"
+            "        self.assertIn('enforceTls: true', cfg)\n\n"
+            "if __name__ == '__main__':\n"
+            "    unittest.main()\n"
+        ),
+    }
+
     return [
         EvalTask(
             task_id="fixture_warning_bug",
@@ -333,6 +398,22 @@ def build_eval_tasks() -> List[EvalTask]:
             ae_hint_target="src/validator.py:PayloadValidator.validate_payload",
             needs_header_or_warning=True,
         ),
+        EvalTask(
+            task_id="ts_di_config_bug",
+            category="typescript:tunnel-vision",
+            prompt="Fix `web/tests/client_test.py`: `ApiTransport()` in TypeScript (`web/src/client.ts` / `web/src/config.ts`) should default to `https://` via `DEFAULT_POLICY.enforceTls`.",
+            test_cmd=[sys.executable, "-B", "-m", "unittest", "web/tests/client_test.py"],
+            files=t6_ts_files if False else t6_files,
+            ground_truth_patch={
+                "web/src/config.ts": (
+                    "  enforceTls: false, // Bug: must be true by default",
+                    "  enforceTls: true,",
+                )
+            },
+            ae_hint_query="DEFAULT_POLICY ApiTransport buildEndpoint",
+            ae_hint_target="web/src/client.ts:ApiTransport.buildEndpoint",
+            needs_header_or_warning=True,
+        ),
     ]
 
 
@@ -379,7 +460,7 @@ def _run_tool(repo: Path, arm: str, name: str, args: Dict[str, Any], task: EvalT
     if name == "grep":
         q = str(args.get("query", "")).lower()
         hits: List[str] = []
-        for p in sorted(repo.rglob("*.py")):
+        for p in sorted(list(repo.rglob("*.py")) + list(repo.rglob("*.ts"))):
             if ".agent-" in p.parts:
                 continue
             rel = p.relative_to(repo).as_posix()
@@ -523,6 +604,9 @@ def _run_mock_arm(task: EvalTask, arm: str) -> Dict[str, Any]:
                     step("ae_run", {"verbose": True, "budget_tokens": 1400})
                 step("ae_search", {"query": task.ae_hint_query})
                 step("ae_slice", {"target": task.ae_hint_target, "max_tokens": 400})
+            elif task.task_id == "ts_di_config_bug":
+                step("ae_slice", {"target": task.ae_hint_target, "with_header": True, "max_tokens": 600})
+                step("ae_slice", {"target": "web/src/config.ts:1-12", "max_tokens": 300})
             else:
                 # Trace slices already pointed to target symbol -> slice exact symbol(s) directly
                 step("ae_slice", {"target": task.ae_hint_target, "max_tokens": 600})

@@ -200,6 +200,11 @@ def format_statusline(summary: Dict[str, Any]) -> str:
     return f"ae: -{_fmt_tok(saved)} tok (-{pct:.0f}%, ~{usd_str} saved / {win})"
 
 
+def _box_row(text: str, width: int = 60) -> str:
+    clipped = text if len(text) <= width else (text[: max(1, width - 1)] + "…")
+    return f"│{clipped:<{width}}│"
+
+
 def format_savings_card(summary: Dict[str, Any]) -> str:
     """Render a crisp, shareable terminal receipt of AgentEfficiency savings."""
     win = summary["window"]
@@ -212,20 +217,20 @@ def format_savings_card(summary: Dict[str, Any]) -> str:
 
     lines: List[str] = [
         "┌────────────────────────────────────────────────────────────┐",
-        f"│  AgentEfficiency Savings Receipt ({win:<8})                │",
+        _box_row(f"  AgentEfficiency Savings Receipt ({win})"),
         "├────────────────────────────────────────────────────────────┤",
     ]
     if events == 0:
         lines.extend([
-            "│  No savings recorded yet in this window.                   │",
-            "│  Try: `ae run -- pytest` or `ae slice path.py:func`        │",
+            _box_row("  No savings recorded yet in this window."),
+            _box_row("  Try: `ae run -- pytest` or `ae slice path.py:func`"),
             "└────────────────────────────────────────────────────────────┘",
         ])
         return "\n".join(lines)
 
     usd_str = f"${usd:.2f}" if usd >= 0.01 else f"${usd:.4f}"
-    lines.append(f"│  Tokens saved : {_fmt_tok(saved):>8} tok (-{pct:4.1f}%)  [~{usd_str:<8}]       │")
-    lines.append(f"│  Raw -> Sent  : {_fmt_tok(raw):>8} -> {_fmt_tok(out):<8} ({events} calls)        │")
+    lines.append(_box_row(f"  Tokens saved : {_fmt_tok(saved):>8} tok (-{pct:4.1f}%)  [~{usd_str}]"))
+    lines.append(_box_row(f"  Raw -> Sent  : {_fmt_tok(raw):>8} -> {_fmt_tok(out):<8} ({events} calls)"))
     lines.append("├────────────────────────────────────────────────────────────┤")
     max_saved = max((int(c["saved_tokens"]) for c in summary["by_command"]), default=1)
     for item in summary["by_command"][:6]:
@@ -233,14 +238,12 @@ def format_savings_card(summary: Dict[str, Any]) -> str:
         bar = _bar(item["saved_tokens"] / max(1, max_saved), width=16)
         tok_s = _fmt_tok(int(item["saved_tokens"]))
         pct_s = f"-{item['savings_pct']:.0f}%"
-        row = f"  {cmd_lbl:<10} {bar} {tok_s:>7} ({pct_s:>4}, {item['calls']}x)"
-        lines.append(f"│{row:<60}│")
+        lines.append(_box_row(f"  {cmd_lbl:<10} {bar} {tok_s:>7} ({pct_s:>4}, {item['calls']}x)"))
     if summary.get("top_repos"):
         repos_str = ", ".join(f"{r['repo']} ({_fmt_tok(r['saved_tokens'])})" for r in summary["top_repos"][:3])
         lines.append("├────────────────────────────────────────────────────────────┤")
-        row = f"  Top repos: {repos_str}"[:60]
-        lines.append(f"│{row:<60}│")
+        lines.append(_box_row(f"  Top repos: {repos_str}"))
     lines.append("├────────────────────────────────────────────────────────────┤")
-    lines.append("│  Note: gross I/O savings; check net cache hits: `ae audit` │")
+    lines.append(_box_row("  Note: gross I/O savings; check net cache hits: `ae audit`"))
     lines.append("└────────────────────────────────────────────────────────────┘")
     return "\n".join(lines)

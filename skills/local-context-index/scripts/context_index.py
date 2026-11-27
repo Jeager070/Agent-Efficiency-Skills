@@ -119,6 +119,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--direction", choices=["both", "callers", "callees"], default="both")
     p.add_argument("--depth", type=int, default=2)
     p.add_argument("--limit", type=int, default=40)
+    p.add_argument("--lsp", action="store_true", help="Use installed local LSP server (tsserver/pyright/rust-analyzer/gopls) for type-checked callers when available")
     p.add_argument("--format", choices=["compact", "json"], default="compact")
 
     p = sub.add_parser("changed", help="Show git-changed files and their indexed symbols")
@@ -266,7 +267,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         res = file_deps(repo, args.path, depth=args.depth)
         print(_format_compact_deps(res) if args.format == "compact" else json.dumps(res, indent=2, ensure_ascii=False))
     elif args.cmd == "callgraph":
-        cg = call_graph(repo, args.symbol, direction=args.direction, depth=args.depth, limit=args.limit)
+        cg = call_graph(repo, args.symbol, direction=args.direction, depth=args.depth, limit=args.limit, use_lsp=args.lsp)
         print(_format_compact_callgraph(cg) if args.format == "compact" else json.dumps(cg, indent=2, ensure_ascii=False))
     elif args.cmd == "changed":
         print(json.dumps(git_changed(repo, base=args.base), indent=2, ensure_ascii=False))

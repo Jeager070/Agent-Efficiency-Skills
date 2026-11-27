@@ -175,38 +175,39 @@ def run_init(
     }
 
 
+def _box_row(text: str, width: int = 62) -> str:
+    clipped = text if len(text) <= width else (text[: max(1, width - 1)] + "…")
+    return f"│{clipped:<{width}}│"
+
+
 def format_init_summary(res: Dict[str, Any]) -> str:
     mode_tag = " [DRY-RUN]" if res["dry_run"] else ""
     rts = ", ".join(res["runtimes"])
     lines = [
         "┌──────────────────────────────────────────────────────────────┐",
-        f"│  AgentEfficiency Init Complete{mode_tag:<31}│",
+        _box_row(f"  AgentEfficiency Init Complete{mode_tag}"),
         "├──────────────────────────────────────────────────────────────┤",
-        f"│  Runtimes : {rts:<48} │",
-        f"│  Profile  : {res['profile']:<48} │",
+        _box_row(f"  Runtimes : {rts}"),
+        _box_row(f"  Profile  : {res['profile']}"),
     ]
     if res.get("cli_bin"):
-        cb = str(res["cli_bin"])[-48:]
-        lines.append(f"│  CLI      : {cb:<48} │")
+        lines.append(_box_row(f"  CLI      : {res['cli_bin']}"))
     if res.get("runtime_hooks"):
         for h in res["runtime_hooks"]:
             mode_s = "opt-in auto-wrap" if h["auto_wrap"] else "safe hint-only"
-            row = f"  Hooks    : {h['client']} ({mode_s})"
-            lines.append(f"│{row:<62}│")
+            lines.append(_box_row(f"  Hooks    : {h['client']} ({mode_s}, SessionStart=ae resume)"))
     if res.get("index"):
         idx = res["index"]
-        row = f"  Indexed  : {idx.get('indexed', 0)} files, {idx.get('symbols', 0)} symbols"
-        lines.append(f"│{row:<62}│")
+        lines.append(_box_row(f"  Indexed  : {idx.get('indexed', 0)} files, {idx.get('symbols', 0)} symbols"))
     if res.get("mcp_config"):
-        row = f"  MCP      : profile={res['mcp_config']['profile']} (lean schema)"
-        lines.append(f"│{row:<62}│")
+        lines.append(_box_row(f"  MCP      : profile={res['mcp_config']['profile']} (lean schema)"))
     lines.extend([
         "├──────────────────────────────────────────────────────────────┤",
-        "│  Try right now:                                              │",
-        "│    ae audit                  See your real IDE token waste   │",
-        "│    ae doctor                 Check always-on context bloat   │",
-        "│    ae run -- pytest -q       Compress logs + slice crashes   │",
-        "│    ae savings --statusline   Live savings counter            │",
+        _box_row("  Try right now:"),
+        _box_row("    ae audit                  See your real IDE token waste"),
+        _box_row("    ae doctor                 Check bloat & top-10 skills"),
+        _box_row("    ae install-status         Verify active hooks/rules/MCP"),
+        _box_row("    ae savings --statusline   Live savings counter"),
         "└──────────────────────────────────────────────────────────────┘",
     ])
     return "\n".join(lines)
