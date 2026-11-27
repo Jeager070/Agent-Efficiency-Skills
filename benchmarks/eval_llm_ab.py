@@ -352,7 +352,7 @@ def _verify_task_tests(repo: Path, task: EvalTask) -> Tuple[bool, str]:
         text=True,
         encoding="utf-8",
         errors="replace",
-        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
         timeout=30,
     )
     return proc.returncode == 0, proc.stdout or ""
