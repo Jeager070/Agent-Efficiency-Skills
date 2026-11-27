@@ -155,6 +155,7 @@ def db_open(repo: Path, read_only: bool = False) -> Tuple[sqlite3.Connection, bo
             if has_fts:
                 mem.executescript(FTS_SQL)
             return mem, has_fts
+        db: Optional[sqlite3.Connection] = None
         try:
             db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=15.0)
             db.execute("PRAGMA trusted_schema=OFF")
@@ -162,6 +163,11 @@ def db_open(repo: Path, read_only: bool = False) -> Tuple[sqlite3.Connection, bo
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             return db, (has_fts and "files_fts" in tables and "symbols_fts" in tables)
         except sqlite3.DatabaseError as exc:
+            if db is not None:
+                try:
+                    db.close()
+                except Exception:
+                    pass
             raise SystemExit(f"Index database is corrupted ({exc}); rebuild with `context_index.py index {repo} --force`.")
 
     idx_dir = ensure_safe_artifact_dir(repo)
@@ -169,36 +175,43 @@ def db_open(repo: Path, read_only: bool = False) -> Tuple[sqlite3.Connection, bo
 
     def _init_writable() -> Tuple[sqlite3.Connection, bool]:
         conn = sqlite3.connect(db_path, timeout=15.0)
-        conn.execute("PRAGMA trusted_schema=OFF")
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
+        try:
+            conn.execute("PRAGMA trusted_schema=OFF")
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
 
-        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        needs_reset = False
-        if "files" in tables:
-            cols = {r[1] for r in conn.execute("PRAGMA table_info(files)")}
-            if "tokens_est" not in cols or "meta" not in tables:
-                needs_reset = True
-            else:
-                row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-                try:
-                    ver = int(row[0]) if row else -1
-                except (TypeError, ValueError):
-                    ver = -1
-                if ver != SCHEMA_VERSION:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            needs_reset = False
+            if "files" in tables:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(files)")}
+                if "tokens_est" not in cols or "meta" not in tables:
                     needs_reset = True
+                else:
+                    row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+                    try:
+                        ver = int(row[0]) if row else -1
+                    except (TypeError, ValueError):
+                        ver = -1
+                    if ver != SCHEMA_VERSION:
+                        needs_reset = True
 
-        if needs_reset:
-            for tbl in ("files_fts", "symbols_fts", "calls", "edges", "symbols", "files", "meta"):
-                conn.execute(f"DROP TABLE IF EXISTS {tbl}")
+            if needs_reset:
+                for tbl in ("files_fts", "symbols_fts", "calls", "edges", "symbols", "files", "meta"):
+                    conn.execute(f"DROP TABLE IF EXISTS {tbl}")
+                conn.commit()
+
+            conn.executescript(SCHEMA_SQL)
+            if has_fts:
+                conn.executescript(FTS_SQL)
+            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
             conn.commit()
-
-        conn.executescript(SCHEMA_SQL)
-        if has_fts:
-            conn.executescript(FTS_SQL)
-        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
-        conn.commit()
-        return conn, has_fts
+            return conn, has_fts
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            raise
 
     try:
         return _init_writable()
