@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 for _rel in (
@@ -281,6 +282,55 @@ class TestRiskHardening(unittest.TestCase):
         rb = benchmark_efficiency.run_real_repo_benchmark(ROOT)
         self.assertTrue(rb["fidelity_checks"]["fixture_warning_preserved"])
         self.assertTrue(rb["fidelity_checks"]["all_passed"])
+
+    def test_6_live_chat_completion_gemini_rest(self):
+        captured = {}
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return json.dumps({
+                    "candidates": [{"content": {"parts": [{"text": '{"action":"finish"}'}]}}],
+                    "usageMetadata": {
+                        "promptTokenCount": 120,
+                        "cachedContentTokenCount": 60,
+                        "candidatesTokenCount": 15,
+                    },
+                }).encode("utf-8")
+
+        def _fake_urlopen(req, timeout=60):
+            captured["url"] = req.full_url
+            captured["headers"] = {k.lower(): v for k, v in req.header_items()}
+            captured["body"] = json.loads(req.data.decode("utf-8"))
+            return _FakeResp()
+
+        msgs = [
+            {"role": "system", "content": "Be concise."},
+            {"role": "user", "content": "Fix bug."},
+            {"role": "assistant", "content": "Checking."},
+        ]
+        with mock.patch.dict(sys.modules, {"litellm": None}), mock.patch.dict(
+            os.environ, {"GEMINI_API_KEY": "test-gem-key"}, clear=False
+        ), mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            text, usage = eval_llm_ab._live_chat_completion("gemini/gemini-2.5-flash", msgs)
+
+        self.assertIn("finish", text)
+        self.assertEqual(
+            captured["url"],
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        )
+        self.assertEqual(captured["headers"].get("x-goog-api-key"), "test-gem-key")
+        self.assertEqual(captured["body"]["systemInstruction"]["parts"][0]["text"], "Be concise.")
+        self.assertEqual([c["role"] for c in captured["body"]["contents"]], ["user", "model"])
+        self.assertEqual(usage["input_tokens"], 120)
+        self.assertEqual(usage["cache_read_tokens"], 60)
+        self.assertEqual(usage["output_tokens"], 15)
+        self.assertTrue(usage["cache_verified"])
 
 
 if __name__ == "__main__":

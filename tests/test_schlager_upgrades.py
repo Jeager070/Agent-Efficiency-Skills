@@ -351,7 +351,7 @@ class TestSchlagerUpgrades(unittest.TestCase):
 
         # Python package entrypoint (`python3 -m agent_efficiency.cli --version`)
         r_pkg = subprocess.run([sys.executable, "-m", "agent_efficiency.cli", "--version"], cwd=ROOT, capture_output=True, text=True, check=True)
-        self.assertIn("ae 1.4.1", r_pkg.stdout)
+        self.assertIn("ae 1.4.2", r_pkg.stdout)
 
         # Real-repo benchmark fidelity checks pass on this repo
         rb = benchmark_efficiency.run_real_repo_benchmark(ROOT)

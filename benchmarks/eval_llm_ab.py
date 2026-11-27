@@ -19,7 +19,7 @@ Modes:
   - `--mode mock` (default, 0 API cost): verifies every task's bug fails unpatched, simulates both
     arms through the real tool executors, applies verified patches, and checks solve rate & tokens.
   - `--mode live --model <model>`: runs a real tool-calling LLM loop via `litellm` (or direct
-    OpenAI / Anthropic REST API via stdlib `urllib` when `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` is set).
+    Anthropic / Gemini / OpenAI REST API via stdlib `urllib` when API keys are set).
 """
 from __future__ import annotations
 
@@ -635,7 +635,7 @@ def _run_mock_arm(task: EvalTask, arm: str) -> Dict[str, Any]:
 
 
 def _live_chat_completion(model: str, messages: List[Dict[str, Any]]) -> Tuple[str, Dict[str, Any]]:
-    """Invoke a real LLM via optional `litellm` or zero-dependency OpenAI/Anthropic REST API."""
+    """Invoke a real LLM via optional `litellm` or zero-dependency Anthropic/Gemini/OpenAI REST API."""
     try:
         import litellm  # type: ignore[import-not-found]
         resp = litellm.completion(model=model, messages=messages, temperature=0)
@@ -671,6 +671,36 @@ def _live_chat_completion(model: str, messages: List[Dict[str, Any]]) -> Tuple[s
         text = "".join(b.get("text", "") for b in body.get("content", []) if b.get("type") == "text")
         return text, parse_provider_usage(body.get("usage") or {}, provider="anthropic")
 
+    if "gemini" in ml and (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+        g_key = os.environ.get("GEMINI_API_KEY") or os.environ["GOOGLE_API_KEY"]
+        g_model = model.split("/", 1)[1] if model.startswith(("gemini/", "models/")) else model
+        sys_text = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+        contents = [
+            {
+                "role": "model" if m["role"] == "assistant" else "user",
+                "parts": [{"text": m["content"]}],
+            }
+            for m in messages
+            if m["role"] != "system"
+        ]
+        payload = {
+            "contents": contents,
+            "generationConfig": {"temperature": 0},
+        }
+        if sys_text:
+            payload["systemInstruction"] = {"parts": [{"text": sys_text}]}
+        req = urllib.request.Request(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{g_model}:generateContent",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"x-goog-api-key": g_key, "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as r:
+            body = json.loads(r.read().decode("utf-8"))
+        cands = body.get("candidates") or []
+        parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+        return text, parse_provider_usage(body.get("usageMetadata") or {}, provider="gemini")
+
     if os.getenv("OPENAI_API_KEY"):
         payload = {"model": model, "temperature": 0, "messages": messages}
         req = urllib.request.Request(
@@ -687,7 +717,7 @@ def _live_chat_completion(model: str, messages: List[Dict[str, Any]]) -> Tuple[s
         return text, parse_provider_usage(body.get("usage") or {}, provider="openai")
 
     raise SystemExit(
-        "Live mode requires either `pip install litellm` or setting `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`."
+        "Live mode requires either `pip install litellm` or setting `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY`."
     )
 
 

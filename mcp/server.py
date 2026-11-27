@@ -35,7 +35,7 @@ import prompt_cache  # noqa: E402
 import route_task  # noqa: E402
 
 SERVER_NAME = "agent-efficiency"
-SERVER_VERSION = "1.4.0"
+SERVER_VERSION = "1.4.2"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
 

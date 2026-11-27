@@ -117,8 +117,9 @@ Evaluates 6 realistic multi-file bugfix tasks across **Python & TypeScript** —
 # Offline deterministic harness check (0 API cost — verifies all 6 bugs fail & patches pass):
 python3 benchmarks/eval_llm_ab.py --mode mock --format md
 
-# Live end-to-end A/B evaluation against real LLMs (requires ANTHROPIC_API_KEY, OPENAI_API_KEY, or litellm):
+# Live end-to-end A/B evaluation against real LLMs (requires ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY, or litellm):
 python3 benchmarks/eval_llm_ab.py --mode live --model claude-sonnet-4-20250514 --format md
+python3 benchmarks/eval_llm_ab.py --mode live --model gemini-2.5-flash --format md
 python3 benchmarks/eval_llm_ab.py --mode live --model gpt-4o --format md
 ```
 

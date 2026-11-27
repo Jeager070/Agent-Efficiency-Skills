@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
-AE_VERSION = "1.4.1"
+AE_VERSION = "1.4.2"
 _BAKED_SKILLS_DIR = ""
 
 
