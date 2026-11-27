@@ -1,0 +1,237 @@
+{
+  "schema_version": 2,
+  "default_tier": "medium",
+  "tier_order": ["low", "medium", "high", "critical"],
+  "runtime_presets": {
+    "antigravity": {
+      "low": "flash_lite",
+      "medium": "flash",
+      "high": "pro",
+      "critical": "pro"
+    },
+    "claude": {
+      "low": "haiku",
+      "medium": "sonnet",
+      "high": "opus",
+      "critical": "opus"
+    },
+    "codex": {
+      "low": "gpt-5-mini",
+      "medium": "gpt-5",
+      "high": "o3",
+      "critical": "o3"
+    },
+    "gemini": {
+      "low": "gemini-2.5-flash-lite",
+      "medium": "gemini-2.5-flash",
+      "high": "gemini-2.5-pro",
+      "critical": "gemini-2.5-pro"
+    }
+  },
+  "tiers": {
+    "low": {
+      "alias": "fast",
+      "env_var": "AGENT_MODEL_FAST",
+      "fallback_env_var": "AGENT_MODEL_FAST_FALLBACK",
+      "description": "Routine mechanical edits, triage, formatting, docs, log summarization",
+      "cost_per_1m": {
+        "input": 1.0,
+        "cached_input": 0.1,
+        "output": 5.0
+      },
+      "max_recommended_context_tokens": 64000
+    },
+    "medium": {
+      "alias": "balanced",
+      "env_var": "AGENT_MODEL_BALANCED",
+      "fallback_env_var": "AGENT_MODEL_BALANCED_FALLBACK",
+      "description": "General feature implementation, unit tests, localized bug fixes, bounded refactors",
+      "cost_per_1m": {
+        "input": 3.0,
+        "cached_input": 0.3,
+        "output": 15.0
+      },
+      "max_recommended_context_tokens": 128000
+    },
+    "high": {
+      "alias": "reasoning",
+      "env_var": "AGENT_MODEL_REASONING",
+      "fallback_env_var": "AGENT_MODEL_REASONING_FALLBACK",
+      "description": "Architecture, security, concurrency, root-cause debugging, large cross-module refactors, post-failure escalation",
+      "cost_per_1m": {
+        "input": 15.0,
+        "cached_input": 1.5,
+        "output": 75.0
+      },
+      "max_recommended_context_tokens": 200000
+    },
+    "critical": {
+      "alias": "reasoning",
+      "env_var": "AGENT_MODEL_REASONING",
+      "fallback_env_var": "AGENT_MODEL_REASONING_FALLBACK",
+      "description": "Irreversible, destructive, production-impacting, credential, or schema-drop work — requires human approval and independent review",
+      "cost_per_1m": {
+        "input": 15.0,
+        "cached_input": 1.5,
+        "output": 75.0
+      },
+      "max_recommended_context_tokens": 200000
+    }
+  },
+  "phase_bias": {
+    "triage": -2,
+    "explore": -2,
+    "summarize": -2,
+    "format": -2,
+    "docs": -1,
+    "implement": 0,
+    "test": 0,
+    "review": 1,
+    "debug": 2,
+    "architect": 3,
+    "security": 3,
+    "migrate": 3,
+    "deploy": 5
+  },
+  "escalation": {
+    "upshift_after_failures": 1,
+    "high_tier_after_failures": 2,
+    "human_escalation_after_high_failures": 2,
+    "dependents_medium_threshold": 4,
+    "dependents_high_threshold": 10,
+    "files_medium_threshold": 3,
+    "files_high_threshold": 8,
+    "diff_lines_medium_threshold": 150,
+    "diff_lines_high_threshold": 450,
+    "assumed_turn_output_tokens": 1200,
+    "assumed_volatile_input_tokens": 1500
+  },
+  "routing": {
+    "critical_keywords": [
+      "drop table",
+      "delete production",
+      "production deploy",
+      "prod deploy",
+      "force push",
+      "rotate secret",
+      "rotate credential",
+      "irreversible",
+      "wipe database",
+      "truncate table",
+      "billing charge",
+      "iam policy",
+      "tabelle löschen",
+      "datenbank löschen",
+      "produktion löschen",
+      "in produktion löschen",
+      "produktions-deploy",
+      "secret rotieren",
+      "unwiderruflich"
+    ],
+    "high_risk_keywords": [
+      "security",
+      "cryptograph",
+      "encryption",
+      "authentication",
+      "authorization",
+      "oauth",
+      "jwt",
+      "session",
+      "payment",
+      "billing",
+      "migration",
+      "schema change",
+      "production",
+      "concurrency",
+      "deadlock",
+      "data loss",
+      "privacy",
+      "pii",
+      "rbac",
+      "permission",
+      "sql injection",
+      "xss",
+      "csrf",
+      "sandbox",
+      "secret",
+      "sicherheit",
+      "sicherheitslücke",
+      "authentifizierung",
+      "autorisierung",
+      "verschlüsselung",
+      "passwort",
+      "zahlung",
+      "abrechnung",
+      "produktion",
+      "datenschutz",
+      "berechtigung",
+      "datenverlust"
+    ],
+    "high_complexity_keywords": [
+      "architecture",
+      "redesign",
+      "refactor",
+      "distributed",
+      "performance",
+      "race condition",
+      "root cause",
+      "memory leak",
+      "state machine",
+      "compiler",
+      "parser",
+      "consensus",
+      "multi-agent",
+      "zero-downtime",
+      "backwards compat",
+      "architektur",
+      "neugestaltung",
+      "speicherleck",
+      "ursachenanalyse",
+      "nebenläufigkeit",
+      "abwärtskompatibel"
+    ],
+    "low_complexity_keywords": [
+      "typo",
+      "format",
+      "lint",
+      "rename",
+      "documentation",
+      "readme",
+      "docstring",
+      "comment",
+      "changelog",
+      "simple",
+      "one-line",
+      "trivial",
+      "boilerplate",
+      "sort imports",
+      "summarize",
+      "triage",
+      "tippfehler",
+      "formatieren",
+      "dokumentation",
+      "kommentar",
+      "einfach",
+      "umbenennen",
+      "zusammenfassen"
+    ],
+    "sensitive_path_keywords": [
+      "auth",
+      "security",
+      "crypto",
+      "billing",
+      "payment",
+      "migration",
+      "migrations",
+      "schema",
+      "infra",
+      "terraform",
+      "k8s",
+      "kubernetes",
+      "iam",
+      "rbac",
+      "deploy",
+      ".github/workflows"
+    ]
+  }
+}

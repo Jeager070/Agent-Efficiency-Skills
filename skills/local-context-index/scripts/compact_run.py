@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""AgentEfficiency — Token-budgeted terminal/test/build command runner & intelligent log compressor.
+
+Executes a command inside a repository, archives the full redacted output to `.agent-state/logs/` (or `.agent-index/logs/`),
+and returns a strictly token-budgeted summary preserving failures, errors, assertions, and in-repo stack frames.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from _ae_core import atomic_write_text, estimate_tokens, is_within, redact_secrets, sanitize_inline  # noqa: E402
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+_PY_FAIL_HDR_RE = re.compile(r"^(?:={3,}|-{3,}|FAIL:|ERROR:|FAILED |E\s+|AssertionError|Traceback \(most recent)")
+_JS_TS_ERR_RE = re.compile(r"(?:^FAIL\s+|\berror TS\d+:|^\s*●\s+|Expected:|Received:|AssertionError|TypeError:|ReferenceError:|SyntaxError:)")
+_GO_RUST_ERR_RE = re.compile(r"(?:^---\s+FAIL:|^FAIL\t|^error(?:\[E\d+\])?:|^\s*-->\s+|panic:|thread '.*' panicked)")
+_GEN_ERR_RE = re.compile(r"(?i)(?:\berror\b|\bfailed\b|\bfatal\b|\bexception\b|\btraceback\b|\bpanic\b|\bassertion|\berr!|\bexit code [1-9])")
+_SUMMARY_RE = re.compile(
+    r"(?i)(?:^Ran \d+ test|^OK\b|^FAILED \(|\d+\s+(?:passed|failed|error|skipped|warnings?)|Test Suites:|Tests:|test result:|BUILD (?:SUCCESS|FAIL)|Found \d+ error)"
+)
+_PASS_NOISE_RE = re.compile(r"(?:^\s*(?:✓|✔|PASS|ok\s+\S+|\.\.\. ok$|passing)|^test\s+\S+\s+\.\.\.\s+ok$)")
+_EXTERNAL_FRAME_RE = re.compile(r"(?:/site-packages/|/dist-packages/|/node_modules/|/Library/Frameworks/Python|/usr/lib/python|/lib/python3\.\d+/)")
+
+
+def _strip_ansi_and_cr(raw: str) -> str:
+    no_ansi = _ANSI_RE.sub("", raw)
+    # Collapse carriage-return progress-bar updates to final state per line
+    cleaned_lines = []
+    for line in no_ansi.splitlines():
+        if "\r" in line:
+            parts = [p for p in line.split("\r") if p]
+            line = parts[-1] if parts else ""
+        cleaned_lines.append(line.rstrip())
+    return "\n".join(cleaned_lines)
+
+
+def _dedup_consecutive(lines: Sequence[str]) -> List[str]:
+    out: List[str] = []
+    prev: Optional[str] = None
+    count = 0
+    for ln in lines:
+        if ln == prev and ln != "":
+            count += 1
+        else:
+            if count > 1:
+                out.append(f"... [repeated {count} more times]")
+            out.append(ln)
+            prev = ln
+            count = 0
+    if count > 1:
+        out.append(f"... [repeated {count} more times]")
+    return out
+
+
+def compress_command_output(raw_text: str, exit_code: int, budget_tokens: int = 800, repo: Optional[Path] = None) -> Tuple[str, Dict[str, Any]]:
+    """Intelligently compress verbose test/build/CLI output into `<= budget_tokens`."""
+    cleaned = redact_secrets(_strip_ansi_and_cr(raw_text))
+    raw_tok = estimate_tokens(cleaned)
+    lines = _dedup_consecutive(cleaned.splitlines())
+    if not lines:
+        return "(no output)", {"raw_tokens_est": 0, "compact_tokens_est": 3, "token_savings_pct": 0.0, "mode": "empty"}
+
+    if raw_tok <= budget_tokens:
+        body = "\n".join(lines).strip()
+        ctok = estimate_tokens(body)
+        return body, {"raw_tokens_est": raw_tok, "compact_tokens_est": ctok, "token_savings_pct": round(max(0.0, (1.0 - ctok / max(1, raw_tok)) * 100), 1), "mode": "passthrough"}
+
+    repo_str = str(repo.resolve()) if repo else ""
+    summary_lines: List[str] = []
+    error_indices: List[int] = []
+    for idx, ln in enumerate(lines):
+        if _SUMMARY_RE.search(ln):
+            summary_lines.append(ln)
+        if _PY_FAIL_HDR_RE.search(ln) or _JS_TS_ERR_RE.search(ln) or _GO_RUST_ERR_RE.search(ln) or _GEN_ERR_RE.search(ln):
+            if not _PASS_NOISE_RE.search(ln):
+                error_indices.append(idx)
+
+    selected: List[str] = []
+    if exit_code == 0:
+        mode = "success_summary"
+        if summary_lines:
+            selected.extend(summary_lines[-10:])
+        tail = [ln for ln in lines[-12:] if ln.strip() and not _PASS_NOISE_RE.search(ln) and ln not in selected]
+        if tail:
+            selected.extend(["--- tail ---", *tail[-8:]])
+        if not selected:
+            selected = lines[-10:]
+    else:
+        mode = "failure_focused"
+        kept_idx: set[int] = set()
+        # Keep tight windows around error/failure anchors, collapsing noisy external stack frames
+        for ei in error_indices[:40]:
+            for k in range(max(0, ei - 1), min(len(lines), ei + 6)):
+                ln = lines[k]
+                if _EXTERNAL_FRAME_RE.search(ln) and (not repo_str or repo_str not in ln):
+                    continue
+                if _PASS_NOISE_RE.search(ln):
+                    continue
+                kept_idx.add(k)
+        # Always include final summary lines
+        for idx in range(max(0, len(lines) - 12), len(lines)):
+            if lines[idx].strip() and not _PASS_NOISE_RE.search(lines[idx]):
+                kept_idx.add(idx)
+
+        last_i = -2
+        for idx in sorted(kept_idx):
+            if last_i >= 0 and idx > last_i + 1:
+                selected.append(f"... [{idx - last_i - 1} lines omitted] ...")
+            selected.append(lines[idx])
+            last_i = idx
+        if not selected:
+            selected = lines[:10] + ["... [middle omitted] ..."] + lines[-20:]
+
+    # Enforce strict token budget (prioritize summary footer + top failure details)
+    header = f"[compressed {len(lines)} lines (~{raw_tok:,} tok) -> budget {budget_tokens} tok | mode={mode}]"
+    footer_lines = [s for s in dict.fromkeys(summary_lines[-5:]) if s not in selected[-6:]]
+    footer_txt = ("\n--- summary ---\n" + "\n".join(footer_lines)) if footer_lines else ""
+    reserve = estimate_tokens(header + "\n" + footer_txt + "\n... [truncated; see full log]")
+    avail = max(40, budget_tokens - reserve)
+
+    kept_lines: List[str] = []
+    acc = 0
+    truncated = False
+    for ln in selected:
+        lt = estimate_tokens(ln + "\n")
+        if kept_lines and acc + lt > avail:
+            truncated = True
+            break
+        kept_lines.append(ln)
+        acc += lt
+
+    parts = [header, "\n".join(kept_lines)]
+    if truncated:
+        parts.append("... [truncated; slice full log path for details]")
+    if footer_txt:
+        parts.append(footer_txt.lstrip("\n"))
+    compact = "\n".join(p for p in parts if p).strip()
+    ctok = estimate_tokens(compact)
+    savings = round(max(0.0, (1.0 - ctok / max(1, raw_tok)) * 100), 1)
+    return compact, {"raw_tokens_est": raw_tok, "compact_tokens_est": ctok, "token_savings_pct": savings, "mode": mode, "truncated": truncated}
+
+
+def _archive_full_log(repo: Path, cmd_display: str, exit_code: int, raw_text: str) -> Optional[str]:
+    repo_r = repo.resolve()
+    base_dir = (repo_r / ".agent-state") if (repo_r / ".agent-state").is_dir() else (repo_r / ".agent-index")
+    if base_dir.is_symlink() or (base_dir.exists() and not is_within(base_dir, repo_r)):
+        return None
+    logs_dir = base_dir / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", cmd_display)[:36].strip("_") or "cmd"
+    fname = f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}.log"
+    lp = logs_dir / fname
+    atomic_write_text(lp, f"# cmd: {sanitize_inline(cmd_display)}\n# exit_code: {exit_code}\n\n{redact_secrets(raw_text)}\n")
+    # Rotate: keep only 20 most recent logs
+    old_logs = sorted(logs_dir.glob("*.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in old_logs[20:]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    try:
+        return lp.relative_to(repo_r).as_posix()
+    except ValueError:
+        return str(lp)
+
+
+def run_compact(
+    repo: Path,
+    cmd: Sequence[str] | str,
+    *,
+    budget_tokens: int = 800,
+    timeout: int = 120,
+    shell: bool = False,
+    archive_log: bool = True,
+    include_trace_slices: bool = True,
+    trace_budget_tokens: Optional[int] = None,
+    max_trace_frames: int = 4,
+) -> Dict[str, Any]:
+    repo_r = repo.resolve()
+    cmd_display = cmd if isinstance(cmd, str) else " ".join(cmd)
+    t0 = time.perf_counter()
+    timed_out = False
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(repo_r),
+            shell=shell,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+        )
+        exit_code = proc.returncode
+        raw_out = proc.stdout or ""
+    except subprocess.TimeoutExpired as exc:
+        timed_out = True
+        exit_code = 124
+        partial = exc.stdout or ""
+        if isinstance(partial, bytes):
+            partial = partial.decode("utf-8", errors="replace")
+        raw_out = partial + f"\nERROR: Command timed out after {timeout}s\n"
+    duration_ms = round((time.perf_counter() - t0) * 1000, 1)
+
+    compact_txt, stats = compress_command_output(raw_out, exit_code, budget_tokens=budget_tokens, repo=repo_r)
+    log_rel = _archive_full_log(repo_r, cmd_display, exit_code, raw_out) if archive_log else None
+
+    tp_data: Optional[Dict[str, Any]] = None
+    tp_md = ""
+    if exit_code != 0 and include_trace_slices and raw_out.strip():
+        try:
+            from idx_trace import format_compact_trace_pack, trace_pack
+            eff_tb = trace_budget_tokens if trace_budget_tokens is not None else min(650, max(250, budget_tokens))
+            tp = trace_pack(repo_r, raw_out, budget_tokens=eff_tb, max_frames=max_trace_frames)
+            if tp.get("frames_included", 0) > 0:
+                tp_data = tp
+                tp_md = format_compact_trace_pack(tp)
+        except Exception:
+            pass
+
+    res: Dict[str, Any] = {
+        "cmd": redact_secrets(cmd_display),
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "duration_ms": duration_ms,
+        "budget_tokens": budget_tokens,
+        "full_log": log_rel,
+        **stats,
+        "output": compact_txt,
+    }
+    if tp_data is not None:
+        res["trace_pack"] = tp_data
+        res["trace_slices_md"] = tp_md
+    return res
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="Run a command and compress verbose test/build logs to a strict token budget.")
+    ap.add_argument("repo", type=Path)
+    ap.add_argument("--budget-tokens", type=int, default=800)
+    ap.add_argument("--timeout", type=int, default=120)
+    ap.add_argument("--shell", dest="shell_cmd", default=None, help="Run command string via shell (alternative to -- <argv...>)")
+    ap.add_argument("--no-trace-slices", action="store_true", help="Disable auto-appending in-repo stacktrace code slices on failure")
+    ap.add_argument("--trace-budget-tokens", type=int, default=None, help="Token budget for auto-extracted failure stacktrace code slices")
+    ap.add_argument("--format", choices=["compact", "json"], default="compact")
+    ap.add_argument("command", nargs=argparse.REMAINDER, help="Command argv after `--`")
+    args = ap.parse_args(argv)
+
+    cmd_argv = list(args.command)
+    if cmd_argv and cmd_argv[0] == "--":
+        cmd_argv = cmd_argv[1:]
+    common_kw = dict(
+        budget_tokens=args.budget_tokens,
+        timeout=args.timeout,
+        include_trace_slices=not args.no_trace_slices,
+        trace_budget_tokens=args.trace_budget_tokens,
+    )
+    if args.shell_cmd:
+        res = run_compact(args.repo, args.shell_cmd, shell=True, **common_kw)
+    elif cmd_argv:
+        res = run_compact(args.repo, cmd_argv, shell=False, **common_kw)
+    else:
+        raise SystemExit("Provide either `--shell '<cmd>'` or `-- <cmd> [args...]`.")
+
+    if args.format == "json":
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        log_note = f" | full_log={res['full_log']}" if res.get("full_log") else ""
+        print(f"$ {res['cmd']} -> exit {res['exit_code']} ({res['duration_ms']}ms, ~{res['raw_tokens_est']} -> ~{res['compact_tokens_est']} tok, -{res['token_savings_pct']}%){log_note}\n{res['output']}")
+        if res.get("trace_slices_md"):
+            print(f"\n{res['trace_slices_md']}")
+    return int(res["exit_code"])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

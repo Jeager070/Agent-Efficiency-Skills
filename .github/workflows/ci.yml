@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.9"
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.13"
+          - os: macos-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.12"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Check shared core sync across skills
+        run: python scripts/sync_shared.py --check
+      - name: Run unit, security, concurrency & MCP tests
+        run: python -m unittest discover -s tests -v
+      - name: Validate skill pack compliance
+        run: python scripts/validate_skills.py
+      - name: Verify MCP server tool manifest
+        run: python mcp/server.py --list-tools
+      - name: Run efficiency benchmark
+        run: python benchmarks/benchmark_efficiency.py

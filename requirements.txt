@@ -1,0 +1,7 @@
+# Core indexing, call-graph, diff-pack, compact log runner, routing, state, checkpointing,
+# transcript auditing, prompt caching, and MCP server use only the Python 3.9+ standard library.
+# Optional integrations:
+litellm>=1.40.0
+watchdog>=4.0.0
+# Optional native AST backend for JS/TS/Go/Rust/Java/Kotlin/Swift/C/C++/Ruby (falls back to stdlib automatically):
+# tree-sitter-language-pack>=0.7.0

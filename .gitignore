@@ -1,0 +1,12 @@
+.agent-index/
+.agent-state/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.env
+.env.*
+!.env.example
+!.env.template
+.DS_Store
+dist/

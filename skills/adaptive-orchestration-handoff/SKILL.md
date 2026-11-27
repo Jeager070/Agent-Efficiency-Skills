@@ -1,0 +1,76 @@
+---
+name: adaptive-orchestration-handoff
+description: Use when resuming work, before context compaction, handing off between agents (`checkpoint`/`brief`/`handoff`), auditing local IDE token waste (`audit-sessions`), or optionally routing subagent/pipeline model tiers (`route_task.py`).
+---
+
+# Adaptive Orchestration & Handoff
+
+**Primary IDE focus — durable session memory & anti-duplication** in `<repo>/.agent-state/` (`CHECKPOINT.md`, `CURRENT_STATE.md`, `DECISIONS.md`, `HANDOFF.md`, `state.json`) plus local IDE token-waste auditing (`audit-sessions`). Optional subagent & custom-pipeline model routing lives separately in `route_task.py` / `llm_adapter.py`. Invoke scripts via `python3 <skill-dir>/scripts/<script>.py` (or short `ae brief` / `ae checkpoint` / `ae audit`).
+
+## Core IDE Workflow (Session Memory, Checkpoints & Handoffs)
+
+1. **Resume in 1 read-only call** (returns objective, active decisions, failed dead ends, latest checkpoint, entry points, and live disk/git SHA drift without mutating clean repos):
+   ```bash
+   python3 <skill-dir>/scripts/agent_state.py session-start <repo>
+   ```
+   *(Or `agent_state.py brief <repo>` / `ae brief` for state-only.)*
+   - If a task is `handed_off`, `queued`, or `blocked`, claim ownership first:
+     ```bash
+     python3 <skill-dir>/scripts/agent_state.py accept <repo> --owner <agent-id> [--task-id <T-id>]
+     ```
+   - For multi-step, multi-session, or multi-agent work, start a tracked task (use `--queue` to defer, or `--parallel --own-files "a.py,b.py"` for disjoint ownership):
+     ```bash
+     python3 <skill-dir>/scripts/agent_state.py start <repo> --objective "<goal>" --criteria "<done>" --own-files "src/a.py"
+     ```
+   - *(Skip formal `start` for trivial 1-turn edits; use zero-friction `checkpoint` anytime.)*
+2. **Never re-read or repeat dead ends**:
+   - Skip re-reading files listed under `Already Inspected` unless `brief` flags SHA drift.
+   - **Never repeat a recorded `failed`/`rejected` approach** without a new root-cause hypothesis.
+   - **1-call auto-checkpoint** before compaction or stopping (captures git diff, touched symbols, optional note/check; `.agent-state/` is auto-added to local `.git/info/exclude`):
+     `agent_state.py checkpoint <repo> --note "..." [--cmd "<test>" --exit-code 0]`
+   - **IDE token-waste, repeat-read, USD cost & trend audit** (read-only across Antigravity/Claude/Codex/Gemini transcripts):
+     `agent_state.py audit-sessions --source auto --limit 6` *(or `ae audit`)*
+   - Granular logs when needed: `record-inspection`, `record-attempt` (`worked|failed|rejected`), `decision` (`--supersedes D-001`), `record-check`.
+3. **Finish or hand off cleanly**:
+   - Lifecycle: `block`, `cancel`, `reopen`, `switch`, `prune`.
+   - Done (also clears stale `HANDOFF.md`): `agent_state.py complete <repo> --result "<verified summary>"`
+   - Hand off to another agent / reviewer:
+     ```bash
+     python3 <skill-dir>/scripts/agent_state.py handoff <repo> --recipient "<next-agent>" \
+       --summary "<what changed>" --next "<exact next step>" --entry-points "src/auth.py:42-90"
+     ```
+
+## Optional: Subagent & Custom Pipeline Routing (`route_task.py`)
+
+*Skip this section during standard single-model IDE chat where the IDE selects the model. Use it when spawning subagents (`--runtime antigravity|claude|codex|gemini`) or running custom API pipelines (`llm_adapter.py`).*
+
+```bash
+python3 <skill-dir>/scripts/route_task.py route <repo> --runtime antigravity --task "<subtask>" \
+  --phase debug --risk high --touched-paths "src/auth.py" --dependents-count 6 --record
+```
+
+- **2-Attempt Rule**: 1 failure on `low` → `medium`; 2 failures on `medium` → `high`; 2 failures on `high` → stop tweaking and escalate (`escalate <repo> --reason "..."`).
+- **Down-shift** (`downshift <repo> --task "<step>" --phase format`) respects warm-cache hysteresis and **refuses to downgrade `critical`/human-gated tasks** unless `--isolated-subtask` or `--override-critical` is supplied.
+
+## Tier Matrix
+
+| Tier | Alias | Use For | Gate |
+|---|---|---|---|
+| `low` | `fast` | Triage, formatting, lint, docs, summaries, 1-line edits | Auto |
+| `medium` | `balanced` | Standard feature work, unit tests, localized bug fixes | Auto |
+| `high` | `reasoning` | Architecture, security/auth code fixes, concurrency, root-cause debug, ≥2 failures | Independent review (`handoff` to reviewer) |
+| `critical` | `reasoning` | Prod deploy, destructive ops, secret/key rotation, schema drops | **Explicit human approval required** |
+
+Map aliases via `AGENT_MODEL_FAST`, `AGENT_MODEL_BALANCED`, `AGENT_MODEL_REASONING` (+ optional `*_FALLBACK`). Check via `route_task.py check-models`.
+
+## Detailed References
+
+- Multi-signal scoring, escalation/down-shift, cache-affinity math & `llm_adapter.py`: [references/routing-and-escalation.md](references/routing-and-escalation.md)
+- State schema v2, locking, parallel file ownership, anti-duplication & handoff protocol: [references/state-and-handoff.md](references/state-and-handoff.md)
+- End-to-end multi-agent handoff walkthrough: [examples/workflow.md](examples/workflow.md)
+
+## Safety
+
+- Code fixes for prod/auth bugs run on `high` + independent review; actual prod deploys, secret rotation, and destructive ops are `critical` and require human approval.
+- Never write secrets to state, decisions, or handoffs (`agent_state.py` auto-redacts hardcoded secret literals).
+- Never claim tests passed without running them and logging `record-check --exit-code 0`.

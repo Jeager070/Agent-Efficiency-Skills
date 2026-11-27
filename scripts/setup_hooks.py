@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""AgentEfficiency — Zero-touch Git hooks (worktree-aware), non-destructive runtime hooks & MCP config generator."""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shlex
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+ROOT = Path(__file__).resolve().parents[1]
+INDEX_SCRIPT = ROOT / "skills" / "local-context-index" / "scripts" / "context_index.py"
+STATE_SCRIPT = ROOT / "skills" / "adaptive-orchestration-handoff" / "scripts" / "agent_state.py"
+MCP_SERVER = ROOT / "mcp" / "server.py"
+INSTALLED_MCP_DEFAULT = Path.home() / ".agent-efficiency" / "mcp" / "server.py"
+
+MARKER_START = "# >>> AgentEfficiency >>>"
+MARKER_END = "# <<< AgentEfficiency <<<"
+GIT_HOOK_NAMES = ("post-commit", "post-checkout", "post-merge")
+_EMPTY_SHEBANGS = {"", "#!/bin/sh", "#!/bin/bash", "#!/usr/bin/env sh", "#!/usr/bin/env bash", "#!/usr/bin/env zsh"}
+
+
+def _resolve_scripts(skills_dir: Optional[Path] = None) -> Tuple[Path, Path]:
+    if skills_dir is not None:
+        sd = skills_dir.expanduser().resolve()
+        return (
+            sd / "local-context-index" / "scripts" / "context_index.py",
+            sd / "adaptive-orchestration-handoff" / "scripts" / "agent_state.py",
+        )
+    return INDEX_SCRIPT, STATE_SCRIPT
+
+
+def _resolve_git_hooks_dir(repo: Path) -> Path:
+    """Resolve hooks directory supporting standard repos, Git worktrees, submodules, and core.hooksPath."""
+    try:
+        r = subprocess.run(
+            ["git", "-c", "core.fsmonitor=false", "rev-parse", "--git-path", "hooks"],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            timeout=4,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            hp = Path(r.stdout.strip())
+            return hp if hp.is_absolute() else (repo / hp).resolve()
+    except Exception:
+        pass
+    git_dir = repo / ".git"
+    if git_dir.is_dir():
+        return git_dir / "hooks"
+    if git_dir.is_file():
+        # Worktree / submodule fallback when git binary is unavailable
+        txt = git_dir.read_text(encoding="utf-8", errors="replace").strip()
+        if txt.lower().startswith("gitdir:"):
+            gd = Path(txt.split(":", 1)[1].strip())
+            gd = gd if gd.is_absolute() else (repo / gd).resolve()
+            return gd / "hooks"
+    raise SystemExit(f"Not a git repository (missing .git directory or gitdir file): {repo}")
+
+
+def _hook_snippet(repo: Path, index_script: Path = INDEX_SCRIPT) -> str:
+    py = shlex.quote(sys.executable)
+    idx = shlex.quote(str(index_script))
+    rp = shlex.quote(str(repo.resolve()))
+    return (
+        f"{MARKER_START}\n"
+        f"{py} {idx} index {rp} --quiet >/dev/null 2>&1 || true\n"
+        f"{MARKER_END}\n"
+    )
+
+
+def _strip_managed_block(content: str) -> str:
+    pattern = re.compile(rf"\n*{re.escape(MARKER_START)}[\s\S]*?{re.escape(MARKER_END)}\n*", re.MULTILINE)
+    cleaned = pattern.sub("\n", content).rstrip()
+    return (cleaned + "\n") if cleaned else ""
+
+
+def manage_git_hooks(repo: Path, *, remove: bool = False, dry_run: bool = False, skills_dir: Optional[Path] = None) -> Dict[str, Any]:
+    repo = repo.resolve()
+    hooks_dir = _resolve_git_hooks_dir(repo)
+    idx_script, _ = _resolve_scripts(skills_dir)
+    snippet = _hook_snippet(repo, idx_script)
+    actions: List[Dict[str, str]] = []
+
+    for hname in GIT_HOOK_NAMES:
+        hpath = hooks_dir / hname
+        if hpath.is_symlink():
+            raise SystemExit(f"Refusing to modify symlinked git hook: {hpath}")
+        existing = hpath.read_text(encoding="utf-8", errors="replace") if hpath.is_file() else ""
+
+        if remove:
+            if MARKER_START not in existing:
+                actions.append({"hook": hname, "action": "not_installed"})
+                continue
+            cleaned = _strip_managed_block(existing)
+            if not dry_run:
+                if cleaned.strip() in _EMPTY_SHEBANGS:
+                    hpath.unlink()
+                else:
+                    hpath.write_text(cleaned, encoding="utf-8")
+            actions.append({"hook": hname, "action": "would_remove" if dry_run else "removed"})
+            continue
+
+        if MARKER_START in existing:
+            base = _strip_managed_block(existing).rstrip()
+            updated = (base + "\n\n" + snippet) if base else ("#!/bin/sh\n" + snippet)
+            act = "updated"
+        elif existing.strip():
+            updated = existing.rstrip() + "\n\n" + snippet
+            act = "appended"
+        else:
+            updated = "#!/bin/sh\n" + snippet
+            act = "created"
+
+        if not dry_run:
+            hooks_dir.mkdir(parents=True, exist_ok=True)
+            hpath.write_text(updated, encoding="utf-8")
+            mode = hpath.stat().st_mode
+            hpath.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        actions.append({"hook": hname, "action": f"{'would_' if dry_run else ''}{act}", "path": str(hpath)})
+
+    return {"repo": str(repo), "hooks_dir": str(hooks_dir), "dry_run": dry_run, "actions": actions}
+
+
+def generate_runtime_hooks(client: str, repo: Path, *, skills_dir: Optional[Path] = None) -> Dict[str, Any]:
+    repo_r = repo.resolve()
+    idx_script, st_script = _resolve_scripts(skills_dir)
+    py = shlex.quote(sys.executable)
+
+    if client == "claude":
+        brief_cmd = f"{py} {shlex.quote(str(st_script))} brief {shlex.quote(str(repo_r))}"
+        index_cmd = f"{py} {shlex.quote(str(idx_script))} index {shlex.quote(str(repo_r))} --hook-format claude"
+        cp_cmd = f"{py} {shlex.quote(str(st_script))} checkpoint {shlex.quote(str(repo_r))} --hook-format claude"
+        return {
+            "target_file": str(repo_r / ".claude" / "settings.local.json"),
+            "config": {
+                "hooks": {
+                    "SessionStart": [{"hooks": [{"type": "command", "command": brief_cmd}]}],
+                    "PostToolUse": [
+                        {"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": index_cmd}]}
+                    ],
+                    "PreCompact": [{"hooks": [{"type": "command", "command": cp_cmd}]}],
+                    "Stop": [{"hooks": [{"type": "command", "command": cp_cmd}]}],
+                }
+            },
+        }
+    # Official Gemini CLI hook schema (nested matcher + hooks[] + strict JSON stdout protocol!)
+    brief_cmd = f"{py} {shlex.quote(str(st_script))} brief {shlex.quote(str(repo_r))} --format gemini-hook"
+    index_cmd = f"{py} {shlex.quote(str(idx_script))} index {shlex.quote(str(repo_r))} --hook-format gemini"
+    cp_cmd = f"{py} {shlex.quote(str(st_script))} checkpoint {shlex.quote(str(repo_r))} --hook-format gemini"
+    return {
+        "target_file": str(repo_r / ".gemini" / "settings.json"),
+        "config": {
+            "hooks": {
+                "SessionStart": [
+                    {
+                        "matcher": "startup",
+                        "hooks": [
+                            {"name": "agent-efficiency-brief", "type": "command", "command": brief_cmd, "timeout": 5000}
+                        ],
+                    }
+                ],
+                "AfterTool": [
+                    {
+                        "matcher": "write_file|replace",
+                        "hooks": [
+                            {"name": "agent-efficiency-reindex", "type": "command", "command": index_cmd, "timeout": 15000}
+                        ],
+                    }
+                ],
+                "PreCompress": [
+                    {
+                        "matcher": "*",
+                        "hooks": [
+                            {"name": "agent-efficiency-checkpoint", "type": "command", "command": cp_cmd, "timeout": 5000}
+                        ],
+                    }
+                ],
+                "AfterAgent": [
+                    {
+                        "matcher": "*",
+                        "hooks": [
+                            {"name": "agent-efficiency-checkpoint", "type": "command", "command": cp_cmd, "timeout": 5000}
+                        ],
+                    }
+                ],
+            }
+        },
+    }
+
+
+def _is_ae_hook_group(entry: Any) -> bool:
+    raw = json.dumps(entry, sort_keys=True)
+    return "agent-efficiency-" in raw or "agent_state.py" in raw or "context_index.py" in raw
+
+
+def merge_runtime_hooks(existing: Dict[str, Any], new_hooks: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Any]:
+    """Non-destructively merge AgentEfficiency hooks into existing client settings (preserving all user hooks)."""
+    merged = json.loads(json.dumps(existing))
+    hooks_obj = merged.setdefault("hooks", {})
+    if not isinstance(hooks_obj, dict):
+        hooks_obj = {}
+        merged["hooks"] = hooks_obj
+    for event_name, ae_entries in new_hooks.items():
+        cur_list = hooks_obj.get(event_name)
+        if not isinstance(cur_list, list):
+            cur_list = []
+        preserved = [item for item in cur_list if not _is_ae_hook_group(item)]
+        hooks_obj[event_name] = preserved + list(ae_entries)
+    return merged
+
+
+def generate_mcp_config(client: str = "generic", *, server_path: Optional[Path] = None, skills_dir: Optional[Path] = None) -> Dict[str, Any]:
+    srv = server_path.expanduser().resolve() if server_path else (INSTALLED_MCP_DEFAULT if INSTALLED_MCP_DEFAULT.is_file() else MCP_SERVER)
+    entry: Dict[str, Any] = {
+        "command": sys.executable,
+        "args": [str(srv)],
+    }
+    if skills_dir is not None:
+        entry["env"] = {"AGENT_EFFICIENCY_SKILLS_DIR": str(skills_dir.expanduser().resolve())}
+    return {
+        "client": client,
+        "mcpServers": {
+            "agent-efficiency": entry,
+        },
+    }
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="Configure zero-touch Git hooks, agent-runtime hooks, and MCP server config for AgentEfficiency.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_g = sub.add_parser("git", help="Install or remove non-destructive Git hooks for auto-reindexing (worktree-aware)")
+    p_g.add_argument("repo", type=Path)
+    p_g.add_argument("--remove", action="store_true")
+    p_g.add_argument("--dry-run", action="store_true")
+    p_g.add_argument("--skills-dir", type=Path, default=None, help="Use scripts from an installed skills directory")
+
+    p_r = sub.add_parser("runtime", help="Generate/merge SessionStart + PostToolUse/AfterTool hook config for Claude Code or Gemini CLI")
+    p_r.add_argument("repo", type=Path)
+    p_r.add_argument("--client", choices=["claude", "gemini"], default="claude")
+    p_r.add_argument("--skills-dir", type=Path, default=None, help="Use scripts from an installed skills directory")
+    p_r.add_argument("--write", action="store_true", help="Non-destructively merge into the target settings JSON file")
+
+    p_m = sub.add_parser("mcp-config", help="Print ready-to-paste MCP server JSON config")
+    p_m.add_argument("--client", choices=["generic", "claude", "cursor", "antigravity"], default="generic")
+    p_m.add_argument("--server-path", type=Path, default=None)
+    p_m.add_argument("--skills-dir", type=Path, default=None)
+
+    args = ap.parse_args(argv)
+
+    if args.cmd == "git":
+        print(json.dumps(manage_git_hooks(args.repo, remove=args.remove, dry_run=args.dry_run, skills_dir=args.skills_dir), indent=2))
+        return 0
+
+    if args.cmd == "runtime":
+        res = generate_runtime_hooks(args.client, args.repo, skills_dir=args.skills_dir)
+        if args.write:
+            target = Path(res["target_file"])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            existing = json.loads(target.read_text(encoding="utf-8")) if target.is_file() else {}
+            merged = merge_runtime_hooks(existing, res["config"]["hooks"])
+            target.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+            res["written"] = True
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if args.cmd == "mcp-config":
+        print(json.dumps(generate_mcp_config(args.client, server_path=args.server_path, skills_dir=args.skills_dir), indent=2))
+        return 0
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
