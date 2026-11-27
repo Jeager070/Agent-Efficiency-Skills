@@ -412,8 +412,10 @@ def run_real_repo_benchmark(source_repo: Path) -> Dict[str, Any]:
         ms = context_index.slice_many(work, targets, context=1) if targets else {"tokens_used_est": 0}
         ae_slice_tok = ms["tokens_used_est"]
 
-        # Real failing-test log + trace-pack benchmark on the first target file
-        raw_log_lines = [f"PASS test_case_{i:03d} (0.01s)" for i in range(180)]
+        # Real failing-test log + fixture warning 35+ lines above traceback + trace-pack benchmark
+        raw_log_lines = [f"PASS test_case_{i:03d} (0.01s)" for i in range(145)]
+        raw_log_lines.append("WARNING: fixture config_env fell back to default strict=False (conftest.py:18)")
+        raw_log_lines.extend([f"PASS test_case_{i:03d} (0.01s)" for i in range(145, 180)])
         raw_log_lines.extend(["DEBUG: verbose fixture teardown"] * 30)
         if rows:
             raw_log_lines.extend([
@@ -430,12 +432,13 @@ def run_real_repo_benchmark(source_repo: Path) -> Dict[str, Any]:
         ae_debug_tok = comp_stats["compact_tokens_est"] + tp["tokens_used_est"]
         naive_debug_tok = raw_log_tok + (int(rows[0][1]) if rows else 0)
 
-        # Deterministic fidelity checks (proves compression preserves exact diagnostic signal, 0 API cost)
+        # Deterministic signal-preservation checks (proves compression preserves diagnostic & warning signals, 0 API cost)
         sym_defs_ok = all(
             (sl.get("symbol") is not None and bool(sl.get("text", "").strip()))
             for sl in ms.get("slices", [])
         ) if targets else True
         assertion_ok = "AssertionError: expected budget <= limit" in comp_log
+        warning_ok = "fixture config_env fell back to default strict=False" in comp_log
         crash_line_ok = (">>> 15:" in tp_md) if rows else True
 
         return {
@@ -466,8 +469,9 @@ def run_real_repo_benchmark(source_repo: Path) -> Dict[str, Any]:
             "fidelity_checks": {
                 "symbol_definitions_preserved": sym_defs_ok,
                 "assertion_error_preserved": assertion_ok,
+                "fixture_warning_preserved": warning_ok,
                 "crash_line_marker_preserved": crash_line_ok,
-                "all_passed": bool(sym_defs_ok and assertion_ok and crash_line_ok),
+                "all_passed": bool(sym_defs_ok and assertion_ok and warning_ok and crash_line_ok),
             },
         }
 

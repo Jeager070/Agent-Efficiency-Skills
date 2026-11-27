@@ -16,6 +16,43 @@ from idx_parsers import extract_symbols_and_imports
 from idx_search import _GIT_REF_RE, call_graph, file_deps, git_changed, search, tokenize_query
 
 _PATH_RANGE_RE = re.compile(r"^(.+?):(\d+)(?:-(\d+))?$")
+_MODULE_CONST_RE = re.compile(
+    r"^(?:[A-Z][A-Z0-9_]{2,}\s*(?::[^=]+)?=|export\s+(?:const|let)\s+[A-Z][A-Z0-9_]{2,}\b|(?:pub\s+)?(?:const|static)\s+[A-Z][A-Z0-9_]{2,}\b)"
+)
+
+
+def _extract_file_context_header(
+    all_lines: Sequence[str],
+    content: str,
+    lang: str,
+    slice_start: int,
+    matched_symbol: Optional[Dict[str, Any]],
+) -> str:
+    """Build a compact anti-tunnel-vision header: imports, top-level constants, and enclosing class signature."""
+    parts: List[str] = []
+    syms, raw_imports = extract_symbols_and_imports(content, lang)
+    imports = _compact_imports_list(raw_imports)[:15]
+    if imports:
+        parts.append(f"# [header] imports: {', '.join(imports)}")
+
+    # Capture concise module-level constants declared before the slice window
+    consts: List[str] = []
+    for idx, line in enumerate(all_lines[: max(0, slice_start - 1)], start=1):
+        if _MODULE_CONST_RE.match(line):
+            consts.append(f"{idx}: {line.strip()[:100]}")
+            if len(consts) >= 6:
+                break
+    if consts:
+        parts.append("# [header] module constants:\n" + "\n".join(consts))
+
+    # If slicing a nested method (`Class.method`), include the enclosing class/struct/impl declaration line
+    if matched_symbol and "." in (matched_symbol.get("qualified_name") or ""):
+        parent_name = matched_symbol["qualified_name"].rsplit(".", 1)[0]
+        for _name, qname, kind, ln, end_ln, sig, _doc in syms:
+            if (qname == parent_name or _name == parent_name) and ln < slice_start <= end_ln:
+                parts.append(f"# [header] enclosing {kind} (L{ln}-{end_ln}): {sig}")
+                break
+    return "\n".join(parts)
 
 
 def _compact_imports_list(imports: Sequence[str]) -> List[str]:
@@ -105,6 +142,7 @@ def slice_file(
     symbol: Optional[str] = None,
     context: int = 2,
     max_tokens: Optional[int] = None,
+    with_header: bool = False,
     _record_savings: bool = True,
 ) -> Dict[str, Any]:
     repo = repo.resolve()
@@ -178,24 +216,45 @@ def slice_file(
     lo = max(1, min(total_lines, start if start is not None else 1))
     hi = max(lo, min(total_lines, end if end is not None else min(total_lines, lo + 119)))
     numbered = [f"{lo + idx}: {line}" for idx, line in enumerate(all_lines[lo - 1 : hi])]
-    sliced_text, truncated = "\n".join(numbered), False
-    if max_tokens is not None and estimate_tokens(sliced_text) > max_tokens:
+    header_text = ""
+    if with_header and lo > 1:
+        lang = disk_path.suffix.lower().lstrip(".") or disk_path.name.lower()
+        header_text = _extract_file_context_header(all_lines, content, lang, lo, matched_symbol)
+        if header_text and max_tokens is not None:
+            # Cap header to at most 35% of max_tokens so the target symbol body is never starved
+            hdr_cap = max(25, int(max_tokens * 0.35))
+            if estimate_tokens(header_text) > hdr_cap:
+                h_kept: List[str] = []
+                h_acc = 0
+                for hl in header_text.splitlines():
+                    ht = estimate_tokens(hl + "\n")
+                    if h_kept and h_acc + ht > hdr_cap:
+                        break
+                    h_kept.append(hl)
+                    h_acc += ht
+                header_text = "\n".join(h_kept)
+
+    body_budget = max(20, max_tokens - estimate_tokens(header_text + "\n---\n")) if (max_tokens is not None and header_text) else max_tokens
+    sliced_body, truncated = "\n".join(numbered), False
+    if body_budget is not None and estimate_tokens(sliced_body) > body_budget:
         kept, acc = [], 0
         for nl in numbered:
             nt = estimate_tokens(nl + "\n")
-            if kept and acc + nt > max_tokens:
+            if kept and acc + nt > body_budget:
                 truncated = True
                 break
             kept.append(nl)
             acc += nt
-        sliced_text, hi = "\n".join(kept), lo + len(kept) - 1
+        sliced_body, hi = "\n".join(kept), lo + len(kept) - 1
 
+    sliced_text = f"{header_text}\n---\n{sliced_body}" if header_text else sliced_body
     stok = estimate_tokens(sliced_text)
     if _record_savings:
         record_saving("slice", full_tokens, stok, repo=repo)
     return {
         "path": rel, "sha": disk_sha[:12], "index_stale": stale, "symbol": matched_symbol,
         "start_line": lo, "end_line": hi, "total_lines": total_lines, "truncated": truncated,
+        "with_header": bool(header_text),
         "slice_tokens_est": stok, "full_file_tokens_est": full_tokens,
         "token_savings_pct": round(max(0.0, (1.0 - stok / max(1, full_tokens)) * 100), 1), "text": sliced_text,
     }
@@ -207,6 +266,7 @@ def slice_many(
     *,
     context: int = 2,
     max_tokens: Optional[int] = None,
+    with_header: bool = False,
 ) -> Dict[str, Any]:
     """Slice multiple `path:symbol` or `path:start-end` targets in 1 call under a shared token budget."""
     clean_targets = [t.strip() for t in targets if t and t.strip()]
@@ -231,7 +291,7 @@ def slice_many(
             # Reserve ~18 tok per slice header so rendered compact output stays strictly <= max_tokens
             per_cap = max(20, (rem_budget // rem_count) - 18)
         try:
-            sl = slice_file(repo, raw_t, context=context, max_tokens=per_cap, _record_savings=False)
+            sl = slice_file(repo, raw_t, context=context, max_tokens=per_cap, with_header=with_header, _record_savings=False)
             sl["target"] = raw_t
             slices.append(sl)
             seen_full_by_file[sl["path"]] = max(seen_full_by_file.get(sl["path"], 0), sl["full_file_tokens_est"])

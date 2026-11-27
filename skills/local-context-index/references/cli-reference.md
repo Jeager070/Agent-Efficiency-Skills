@@ -53,20 +53,22 @@ Run via `python3 scripts/context_index.py <command> ...`:
 
 ### `slice <repo> <target1> [target2 ...]`
 - Supports 1 or more targets in one call (`a.py:foo b.py:Class.method c.py:40-95`, `src/lib.rs:Engine::run`), `--start N --end M`, or `--symbol <Name>` + `--context C` (default `2`).
+- `--with-header`: Prepends compact file imports, top-level constants, and the enclosing class signature (for `Class.method` slices) within the token budget to prevent tunnel vision on module-level side effects.
 - `--max-tokens N`: Fairly shares budget across multi-slice targets and hard-caps output tokens (`truncated: true`).
 - `--format compact|json` (default `compact`).
 - Always reads live disk content, respects root + nested `.gitignore` (with `!` negation), flags `index_stale: true`, and **re-parses live disk on-the-fly** if stale when resolving symbols.
 
 ### `trace-pack <repo>`
 - `--file <log>` / `--text "..."` / stdin, `--budget-tokens N` (default `1800`), `--max-frames N` (default `6`), `--context C` (default `3`), `--format md|json`.
-- Parses Python, JS/TS/V8, Go, Rust, Java/Kotlin/Scala, and linter stacktraces, filters out external/stdlib frames, resolves enclosing in-repo symbols, marks exact frame lines with `>>>`, and packs within `budget_tokens`.
+- Parses Python, JS/TS/V8, Go, Rust, Java/Kotlin/Scala, and linter stacktraces, filters out external/stdlib frames, resolves enclosing in-repo symbols (or an asymmetric pre-crash biased window `-6/+3` on long functions), marks exact frame lines with `>>>`, and packs within `budget_tokens`.
 
 ### `tests-for <repo> [paths...]`
 - `--base <ref>` (default `HEAD`), `--depth N` (default `2`), `--max-tests N` (default `15`), `--format compact|json|cmd`.
 - Combines direct test edits, reverse import graph, reverse symbol call graph, filename stem matching, and FTS5 symbol references to output minimal affected test files + suggested runner command.
 
-### `run <repo> [--budget-tokens 800] [--no-trace-slices] [--trace-budget-tokens N] -- <cmd...>`
-- Executes `<cmd>`, archives redacted full log to `.agent-state/logs/` or `.agent-index/logs/` (20-file rotation), compresses verbose output by 80–95%, and automatically attaches failing in-repo `trace-pack` slices on non-zero exit.
+### `run <repo> [--budget-tokens 800] [--verbose] [--no-trace-slices] [--trace-budget-tokens N] -- <cmd...>`
+- Executes `<cmd>`, archives redacted full log to `.agent-state/logs/` or `.agent-index/logs/` (20-file rotation), compresses verbose output while preserving fixture/setup warnings (plus an explicit omission notice if warnings exceed budget), and automatically attaches failing in-repo `trace-pack` slices on non-zero exit.
+- `--verbose`: Widens pre-error/warning context and raises the default budget (`1600` tok) for tricky debugging runs.
 
 ### `refs <repo> <symbol-or-path>`
 - `--limit N` (default `25`), `--format json|compact`.

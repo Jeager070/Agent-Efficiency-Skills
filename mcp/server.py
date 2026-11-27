@@ -100,7 +100,7 @@ TOOLS: List[Dict[str, Any]] = [
     _tool_spec("ae_search", "Hybrid FTS5 BM25 + symbol search over the indexed repository.", {"repo": {"type": "string"}, "query": {"type": "string"}, "limit": {"type": "integer"}, "lang": {"type": "string"}, "path_prefix": {"type": "string"}, "max_tokens": {"type": "integer"}}, ["repo", "query"]),
     _tool_spec("ae_symbols", "Search extracted symbols across languages.", {"repo": {"type": "string"}, "pattern": {"type": "string"}, "path": {"type": "string"}, "kind": {"type": "string"}, "limit": {"type": "integer"}}, ["repo"]),
     _tool_spec("ae_outline", "Return structural file outline (imports & symbol line ranges) without file body.", {"repo": {"type": "string"}, "path": {"type": "string"}}, ["repo", "path"]),
-    _tool_spec("ae_slice", "Read 1 or more targeted symbol bodies or line ranges (`path:sym` or `path:start-end`) from live disk.", {"repo": {"type": "string"}, "path": {"type": "string"}, "targets": {"type": "array", "items": {"type": "string"}}, "symbol": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"}, "context": {"type": "integer"}, "max_tokens": {"type": "integer"}}, ["repo"]),
+    _tool_spec("ae_slice", "Read 1 or more targeted symbol bodies or line ranges (`path:sym` or `path:start-end`) from live disk.", {"repo": {"type": "string"}, "path": {"type": "string"}, "targets": {"type": "array", "items": {"type": "string"}}, "symbol": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"}, "context": {"type": "integer"}, "max_tokens": {"type": "integer"}, "with_header": {"type": "boolean"}}, ["repo"]),
     _tool_spec("ae_deps", "Inspect outgoing imports and incoming blast-radius dependents for a file.", {"repo": {"type": "string"}, "path": {"type": "string"}, "depth": {"type": "integer"}}, ["repo", "path"]),
     _tool_spec("ae_refs", "Find importers and code references to a symbol or file.", {"repo": {"type": "string"}, "target": {"type": "string"}, "limit": {"type": "integer"}}, ["repo", "target"]),
     _tool_spec("ae_callgraph", "Query symbol-level callers and callees across the repository.", {"repo": {"type": "string"}, "symbol": {"type": "string"}, "direction": {"type": "string", "enum": ["both", "callers", "callees"]}, "depth": {"type": "integer"}, "limit": {"type": "integer"}}, ["repo", "symbol"]),
@@ -109,7 +109,7 @@ TOOLS: List[Dict[str, Any]] = [
     _tool_spec("ae_diff_pack", "Build a strictly token-budgeted git diff + affected symbols + callers bundle.", {"repo": {"type": "string"}, "base": {"type": "string"}, "budget_tokens": {"type": "integer"}}, ["repo"]),
     _tool_spec("ae_trace_pack", "Parse stacktrace text and return strictly budgeted in-repo failing function slices.", {"repo": {"type": "string"}, "trace_text": {"type": "string"}, "budget_tokens": {"type": "integer"}, "max_frames": {"type": "integer"}, "context": {"type": "integer"}}, ["repo", "trace_text"]),
     _tool_spec("ae_tests_for", "Find minimal affected test files for changed or explicit source paths using imports, callgraph & naming.", {"repo": {"type": "string"}, "paths": {"type": "array", "items": {"type": "string"}}, "base": {"type": "string"}, "depth": {"type": "integer"}, "max_tests": {"type": "integer"}}, ["repo"]),
-    _tool_spec("ae_run_compact", "Run a test/build command, archive full log, compress output, and auto-slice failing stacktraces.", {"repo": {"type": "string"}, "command": {"type": "string"}, "budget_tokens": {"type": "integer"}, "timeout": {"type": "integer"}, "include_trace_slices": {"type": "boolean"}, "trace_budget_tokens": {"type": "integer"}}, ["repo", "command"]),
+    _tool_spec("ae_run_compact", "Run a test/build command, archive full log, compress output, and auto-slice failing stacktraces.", {"repo": {"type": "string"}, "command": {"type": "string"}, "budget_tokens": {"type": "integer"}, "timeout": {"type": "integer"}, "include_trace_slices": {"type": "boolean"}, "trace_budget_tokens": {"type": "integer"}, "verbose": {"type": "boolean"}}, ["repo", "command"]),
     # --- Routing Tools ---
     _tool_spec("ae_route_task", "Select or switch model tier (low/medium/high/critical) with IDE runtime presets and cache hysteresis.", {"task": {"type": "string"}, "risk": {"type": "string"}, "phase": {"type": "string"}, "complexity": {"type": "string"}, "dependents_count": {"type": "integer"}, "touched_paths": {"type": "array", "items": {"type": "string"}}, "budget_mode": {"type": "string"}, "expected_turns": {"type": "integer"}, "runtime": {"type": "string"}, "repo": {"type": "string"}, "record": {"type": "boolean"}}, ["task"]),
     _tool_spec("ae_route_plan", "Route a list of workflow steps and estimate cost savings vs always-reasoning.", {"steps": {"type": "array", "items": {"type": "string"}}, "risk": {"type": "string"}, "budget_mode": {"type": "string"}, "runtime": {"type": "string"}}, ["steps"]),
@@ -175,9 +175,10 @@ def _call_tool(name: str, args: Dict[str, Any]) -> Any:
     if name == "ae_outline":
         return context_index.file_outline(Path(args["repo"]), args["path"])
     if name == "ae_slice":
+        wh = bool(args.get("with_header", False))
         if args.get("targets"):
-            return context_index.slice_many(Path(args["repo"]), args["targets"], context=int(args.get("context", 2)), max_tokens=args.get("max_tokens"))
-        return context_index.slice_file(Path(args["repo"]), args["path"], start=args.get("start"), end=args.get("end"), symbol=args.get("symbol"), context=int(args.get("context", 2)), max_tokens=args.get("max_tokens"))
+            return context_index.slice_many(Path(args["repo"]), args["targets"], context=int(args.get("context", 2)), max_tokens=args.get("max_tokens"), with_header=wh)
+        return context_index.slice_file(Path(args["repo"]), args["path"], start=args.get("start"), end=args.get("end"), symbol=args.get("symbol"), context=int(args.get("context", 2)), max_tokens=args.get("max_tokens"), with_header=wh)
     if name == "ae_deps":
         return context_index.file_deps(Path(args["repo"]), args["path"], depth=int(args.get("depth", 1)))
     if name == "ae_refs":
@@ -198,6 +199,7 @@ def _call_tool(name: str, args: Dict[str, Any]) -> Any:
         return context_index.run_compact(
             Path(args["repo"]), args["command"], budget_tokens=int(args.get("budget_tokens", 800)), timeout=int(args.get("timeout", 120)),
             shell=True, include_trace_slices=bool(args.get("include_trace_slices", True)), trace_budget_tokens=args.get("trace_budget_tokens"),
+            verbose=bool(args.get("verbose", False)),
         )
     if name == "ae_route_task":
         cfg = route_task.load_config()

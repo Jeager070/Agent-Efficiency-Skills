@@ -36,6 +36,18 @@ _DISCOVERY_SPECS: Dict[str, List[Tuple[Path, str]]] = {
     ],
 }
 
+# Explicit maintenance tiers: Tier-1 parsers are fixture-tested in CI; Tier-2 adapters are best-effort
+CLIENT_SUPPORT_TIERS: Dict[str, str] = {
+    "claude": "tier1",
+    "antigravity": "tier1",
+    "codex": "tier1",
+    "gemini": "tier1",
+    "cursor": "tier2",
+    "opencode": "tier2",
+    "cline": "tier2",
+}
+_SCHEMA_DRIFT_MIN_RECORDS = 5
+
 _FILE_PATH_RE = re.compile(r"(?:/[^\s\"'`<>|]+?\.(?:py|ts|tsx|js|jsx|mjs|cjs|go|rs|java|kt|rb|md|json|yaml|yml|toml|sql|sh|c|cpp|h|swift|vue|svelte))")
 
 # (substring_pattern, label, input_$/1M, output_$/1M, cache_read_mult, cache_write_mult)
@@ -423,7 +435,19 @@ def analyze_transcript(path: Path, source: str = "custom") -> Dict[str, Any]:
         est_cache_savings = 0.0
         cost_basis = "estimated_transcript_text"
 
+    tool_events_parsed = sum(tool_calls.values())
+    support_tier = CLIENT_SUPPORT_TIERS.get(source, "custom")
+    schema_warning: Optional[str] = None
+    if record_count >= _SCHEMA_DRIFT_MIN_RECORDS and tool_events_parsed == 0 and api_calls == 0:
+        tier_note = " (best-effort Tier-2 adapter)" if support_tier == "tier2" else ""
+        schema_warning = (
+            f"Parsed {record_count} record(s) from '{source}'{tier_note} ({path.name}) but extracted "
+            "0 tool events and 0 API usage entries — client transcript schema may have changed."
+        )
+
     recommendations: List[str] = []
+    if schema_warning:
+        recommendations.append(schema_warning)
     if shell_tok >= 1200:
         recommendations.append(f"Shell/command outputs consumed ~{shell_tok:,} tok — wrap noisy test/build commands via `ae run -- <cmd>` (or `context_index.py run`) for 80–95% reduction.")
     if repeated_reads:
@@ -438,10 +462,13 @@ def analyze_transcript(path: Path, source: str = "custom") -> Dict[str, Any]:
 
     return {
         "source": source,
+        "support_tier": support_tier,
         "path": str(path),
         "mtime": st_mtime,
         "modified_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(st_mtime)) if st_mtime else None,
         "records": record_count,
+        "tool_events_parsed": tool_events_parsed,
+        "schema_warning": schema_warning,
         "estimated_transcript_tokens": est_total_tok,
         "shell_tokens_est": shell_tok,
         "read_tokens_est": read_tok,
@@ -565,7 +592,10 @@ def audit_sessions(
     tot_reads = sum(s["read_tokens_est"] for s in sessions)
     overall_hit = round((tot_api_cached / tot_api_in) * 100.0, 2) if tot_api_in > 0 else None
 
+    schema_warnings = [s["schema_warning"] for s in sessions if s.get("schema_warning")]
     all_recs: List[str] = []
+    if schema_warnings:
+        all_recs.append(f"Schema-drift warning on {len(schema_warnings)} session(s): {schema_warnings[0]}")
     if tot_shell >= 1200:
         all_recs.append(f"Shell/command outputs consumed ~{tot_shell:,} tok across {len(sessions)} session(s) — wrap noisy test/build commands via `ae run -- <cmd>` (or `context_index.py run`) for 80–95% reduction.")
     if top_repeated:
@@ -580,7 +610,9 @@ def audit_sessions(
 
     return {
         "source": source,
+        "support_tiers": dict(CLIENT_SUPPORT_TIERS),
         "sessions_analyzed": len(sessions),
+        "schema_warnings": schema_warnings,
         "totals": {
             "estimated_transcript_tokens": tot_est,
             "api_input_tokens": tot_api_in,
@@ -646,6 +678,8 @@ def format_compact_audit(report: Dict[str, Any]) -> str:
         ch = m["avg_cache_hit_rate_pct"]
         if ch["before"] is not None and ch["after"] is not None:
             lines.append(f"- Avg cache hit rate: {ch['before']:.1f}% -> {ch['after']:.1f}% ({ch['delta_pp']:+.1f} pp)")
+    if report.get("schema_warnings"):
+        lines.extend(["", "## Schema-Drift Warnings", *[f"- [WARN] {w}" for w in report["schema_warnings"][:4]]])
     if report["recommendations"]:
         lines.extend(["", "## Optimization Opportunities", *[f"- {r}" for r in report["recommendations"]]])
     return "\n".join(lines)
@@ -753,6 +787,10 @@ def format_card_audit(report: Dict[str, Any]) -> str:
             row = f"    Cache hit    {ch['before']:.1f}% -> {ch['after']:.1f}%  {arrow} {ch['delta_pp']:+.1f} pp"
             lines.append(f"│{row:<62}│")
 
+    if report.get("schema_warnings"):
+        lines.append("├──────────────────────────────────────────────────────────────┤")
+        warn_row = f"  [WARN] Schema drift in {len(report['schema_warnings'])} session(s) (0 events parsed)"
+        lines.append(f"│{warn_row:<62}│")
     lines.append("├──────────────────────────────────────────────────────────────┤")
     lines.append("│  Next step: run `ae init` (auto-wrap tests) & `ae doctor`    │")
     lines.append("└──────────────────────────────────────────────────────────────┘")

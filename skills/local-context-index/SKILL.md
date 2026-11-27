@@ -7,10 +7,11 @@ description: Use when reading multiple files, searching a ≥15-file repo, debug
 
 Retrieve only the exact files, outlines, and line ranges needed for the current task instead of scanning directories or dumping full files. Invoke via `python3 <skill-dir>/scripts/context_index.py ...` (where `<skill-dir>` is this skill's directory).
 
-## When to Use vs Fast Path
+## When to Use vs Fast Path & Anti-Tunnel-Vision Escalation
 
 - **Use the index** on unfamiliar repositories, repos with ≥15 files, cross-file symbol/reference lookups, blast-radius (`deps`) checks, or multi-turn/multi-agent sessions.
 - **Fast path (skip full ceremony):** On a tiny repo (<15 files) or when you already know the exact 1–2 file paths for a narrow edit, read those targeted lines directly instead of running 5 index commands.
+- **Anti-tunnel-vision escalation:** If a bug's root cause isn't clear from a narrow slice or compressed log—or after 1 failed fix attempt—immediately widen context with `slice --with-header` (imports + module constants + enclosing class), `run --verbose`, the archived `full_log`, or a full file/fixture read. Never burn extra turns guessing from truncated context.
 
 ## Required Workflow
 

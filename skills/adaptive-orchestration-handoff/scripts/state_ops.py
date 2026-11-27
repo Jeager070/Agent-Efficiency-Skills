@@ -68,20 +68,23 @@ def handle_readonly(repo: Path, args: Any) -> int:
     elif args.subcmd == "brief":
         res = build_brief(repo, st, task_id=args.task_id, max_tokens=args.max_tokens)
         if args.format == "gemini-hook":
-            payload = {"hookSpecificOutput": {"additionalContext": res["markdown"]}} if res.get("has_task") else {}
+            payload = {"hookSpecificOutput": {"additionalContext": res["markdown"]}} if (res.get("has_task") or res.get("has_checkpoint")) else {}
             print(json.dumps(payload, ensure_ascii=False))
         elif args.format == "md":
             print(res["markdown"], end="")
         else:
             print(json.dumps(res, indent=2, ensure_ascii=False))
     elif args.subcmd == "session-start":
-        ss = build_session_start(repo, max_tokens=args.max_tokens)
+        ss = build_session_start(
+            repo,
+            max_tokens=args.max_tokens,
+            include_map=not getattr(args, "no_map", False),
+            auto_index=bool(getattr(args, "auto_index", False)),
+        )
         if args.format == "json":
             print(json.dumps(ss, indent=2, ensure_ascii=False))
         else:
-            idx = ss["index"]
-            idx_line = f"Index: {idx.get('indexed_files', 0)} files, {idx.get('symbols', 0)} symbols" if idx.get("indexed") else "Index: not built yet (run `context_index.py index`)"
-            print(f"{ss['brief']['markdown'].rstrip()}\n\n---\n- {idx_line}\n", end="")
+            print(ss["markdown"], end="")
     elif args.subcmd == "decisions":
         decs = st["decisions"] if args.all else [d for d in st["decisions"] if d["status"] == "active"]
         if args.file:

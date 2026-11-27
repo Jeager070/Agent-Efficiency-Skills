@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 
 
 def bundle_root() -> Path:

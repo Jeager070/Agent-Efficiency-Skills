@@ -9,11 +9,12 @@ description: Use when resuming work, before context compaction, handing off betw
 
 ## Core IDE Workflow (Session Memory, Checkpoints & Handoffs)
 
-1. **Resume in 1 read-only call** (returns objective, active decisions, failed dead ends, latest checkpoint, entry points, and live disk/git SHA drift without mutating clean repos):
+1. **Resume in 1 call at the start of EVERY new chat/window** (loads objective, checkpoint/handoff, active decisions, failed dead ends, recent git commits/dirty files, live SHA drift, and compact `PROJECT_MAP.md` — `ae resume` auto-indexes incrementally if missing):
    ```bash
-   python3 <skill-dir>/scripts/agent_state.py session-start <repo>
+   ae resume
+   # or standalone script: python3 <skill-dir>/scripts/agent_state.py session-start <repo> --auto-index
    ```
-   *(Or `agent_state.py brief <repo>` / `ae brief` for state-only.)*
+   *(Do NOT run `find`/`ls` or dump full files after `ae resume` — jump straight to `ae search` / `ae slice`.)*
    - If a task is `handed_off`, `queued`, or `blocked`, claim ownership first:
      ```bash
      python3 <skill-dir>/scripts/agent_state.py accept <repo> --owner <agent-id> [--task-id <T-id>]
@@ -74,5 +75,6 @@ Map aliases via `AGENT_MODEL_FAST`, `AGENT_MODEL_BALANCED`, `AGENT_MODEL_REASONI
 ## Safety
 
 - Code fixes for prod/auth bugs run on `high` + independent review; actual prod deploys, secret rotation, and destructive ops are `critical` and require human approval.
+- Never `@import` mutable `.agent-state/*` (`CHECKPOINT.md`, `HANDOFF.md`, `CURRENT_STATE.md`) into always-on `CLAUDE.md`/`AGENTS.md` files — it invalidates the provider prompt-cache prefix on every checkpoint (`ae doctor` flags this). Always load state on demand via `ae brief`.
 - Never write secrets to state, decisions, or handoffs (`agent_state.py` auto-redacts hardcoded secret literals).
 - Never claim tests passed without running them and logging `record-check --exit-code 0`.

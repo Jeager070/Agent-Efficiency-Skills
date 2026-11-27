@@ -263,12 +263,14 @@ def trace_pack(
                 continue
             seen_symbol_keys.add(sym_key)
 
+            pre_lines = max(6, context * 2)
+            post_lines = max(2, context)
             if sym and (sym["end_line"] - sym["line"]) <= 60:
                 lo = max(1, sym["line"] - 1)
                 hi = min(total_lines, sym["end_line"] + 1)
             else:
-                lo = max(1, clamped_line - max(2, context))
-                hi = min(total_lines, clamped_line + max(2, context))
+                lo = max(1, clamped_line - pre_lines)
+                hi = min(total_lines, clamped_line + post_lines)
 
             def _fmt_window(a: int, b: int) -> str:
                 rows = []
@@ -288,18 +290,20 @@ def trace_pack(
                 "content": body,
             }
             sec_tok = estimate_tokens(_render_trace_section_md(sec))
-            # If enclosing symbol is too big for slice allowance, narrow tightly around the crash line
+            # If enclosing symbol is too big for slice allowance, narrow around crash line (keeping wider pre-crash context)
             if sec_tok > per_cap:
-                lo = max(1, clamped_line - context)
-                hi = min(total_lines, clamped_line + context)
+                lo = max(1, clamped_line - pre_lines)
+                hi = min(total_lines, clamped_line + post_lines)
                 sec["lines"] = f"{lo}-{hi}"
                 sec["content"] = _fmt_window(lo, hi)
                 sec_tok = estimate_tokens(_render_trace_section_md(sec))
                 while sec_tok > rem_budget and (hi - lo) > 2:
-                    if clamped_line - lo >= hi - clamped_line:
+                    if clamped_line - lo > (hi - clamped_line) * 2:
                         lo += 1
-                    else:
+                    elif hi > clamped_line:
                         hi -= 1
+                    else:
+                        lo += 1
                     sec["lines"] = f"{lo}-{hi}"
                     sec["content"] = _fmt_window(lo, hi)
                     sec_tok = estimate_tokens(_render_trace_section_md(sec))

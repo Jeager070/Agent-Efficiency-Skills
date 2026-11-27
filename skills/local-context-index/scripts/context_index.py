@@ -98,6 +98,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--symbol", default=None)
     p.add_argument("--context", type=int, default=2)
     p.add_argument("--max-tokens", type=int, default=None)
+    p.add_argument("--with-header", action="store_true", help="Prepend compact file imports, module constants & enclosing class signature")
     p.add_argument("--format", choices=["json", "compact"], default="compact")
 
     p = sub.add_parser("refs", help="Find importers and code references to a symbol or path")
@@ -162,6 +163,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--shell", dest="shell_cmd", default=None)
     p.add_argument("--no-trace-slices", action="store_true", help="Disable auto-attaching in-repo stacktrace slices on failure")
     p.add_argument("--trace-budget-tokens", type=int, default=None, help="Token budget for failure trace slices")
+    p.add_argument("--verbose", action="store_true", help="Wider pre-error context, higher warning retention & larger default budget")
     p.add_argument("--format", choices=["compact", "json"], default="compact")
     p.add_argument("command", nargs=argparse.REMAINDER)
 
@@ -232,14 +234,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(ol, indent=2, ensure_ascii=False))
     elif args.cmd == "slice":
         if len(args.paths) == 1:
-            sl = slice_file(repo, args.paths[0], start=args.start, end=args.end, symbol=args.symbol, context=args.context, max_tokens=args.max_tokens)
+            sl = slice_file(
+                repo,
+                args.paths[0],
+                start=args.start,
+                end=args.end,
+                symbol=args.symbol,
+                context=args.context,
+                max_tokens=args.max_tokens,
+                with_header=args.with_header,
+            )
             if args.format == "compact":
                 stale = " [INDEX STALE — live disk read]" if sl["index_stale"] else ""
                 print(f"# {sl['path']} L{sl['start_line']}-{sl['end_line']}/{sl['total_lines']} (~{sl['slice_tokens_est']} tok, -{sl['token_savings_pct']}% vs full){stale}\n{sl['text']}")
             else:
                 print(json.dumps(sl, indent=2, ensure_ascii=False))
         else:
-            ms = slice_many(repo, args.paths, context=args.context, max_tokens=args.max_tokens)
+            ms = slice_many(repo, args.paths, context=args.context, max_tokens=args.max_tokens, with_header=args.with_header)
             print(_format_compact_multi_slice(ms) if args.format == "compact" else json.dumps(ms, indent=2, ensure_ascii=False))
     elif args.cmd == "refs":
         res = find_refs(repo, args.target, limit=args.limit)
@@ -293,6 +304,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             timeout=args.timeout,
             include_trace_slices=not args.no_trace_slices,
             trace_budget_tokens=args.trace_budget_tokens,
+            verbose=args.verbose,
         )
         if args.shell_cmd:
             res = run_compact(repo, args.shell_cmd, shell=True, **run_kw)

@@ -240,5 +240,7 @@ def format_savings_card(summary: Dict[str, Any]) -> str:
         lines.append("├────────────────────────────────────────────────────────────┤")
         row = f"  Top repos: {repos_str}"[:60]
         lines.append(f"│{row:<60}│")
+    lines.append("├────────────────────────────────────────────────────────────┤")
+    lines.append("│  Note: gross I/O savings; check net cache hits: `ae audit` │")
     lines.append("└────────────────────────────────────────────────────────────┘")
     return "\n".join(lines)

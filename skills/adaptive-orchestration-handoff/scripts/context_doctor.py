@@ -31,6 +31,11 @@ _CACHE_BUSTER_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("turn_counter", re.compile(r"(?i)\b(?:turn|step|attempt|iteration)\s*[:=#]\s*\d+\b")),
     ("volatile_tmp_path", re.compile(r"(?:/tmp/|/var/folders/|C:\\Users\\[^\\]+\\AppData\\Local\\Temp\\)")),
 )
+# Detect dynamic/volatile state file imports inside always-loaded rules (e.g. `@.agent-state/CHECKPOINT.md`)
+_DYNAMIC_INCLUDE_RE = re.compile(
+    r"(?:(?:^|[\s(])@(?:[^\s)]*\.agent-state/[^\s)]+|[^\s)]*(?:CHECKPOINT|HANDOFF|CURRENT_STATE|TASK_QUEUE|MEMORY)\.md\b)"
+    r"|(?im)^\s*(?:include|import|source)\s*[:=]\s*[^\n]*(?:\.agent-state/|(?:CHECKPOINT|HANDOFF|CURRENT_STATE|TASK_QUEUE)\.md\b))"
+)
 
 _DEFAULT_MCP_SCHEMA_TOKENS = 650
 _AE_MCP_PROFILE_TOKENS = {"core": 622, "ide": 1200, "full": 3274}
@@ -61,6 +66,9 @@ def _lint_prompt_file(path: Path) -> Dict[str, Any]:
     for label, pat in _CACHE_BUSTER_PATTERNS:
         if pat.search(text):
             busters.append(label)
+    dyn_includes = sorted({m.group(0).strip() for m in _DYNAMIC_INCLUDE_RE.finditer(text)})[:10]
+    if dyn_includes:
+        busters.append("dynamic_state_include")
     secret_hits = find_secret_leak_lines(text)
     return {
         "path": str(path),
@@ -68,6 +76,7 @@ def _lint_prompt_file(path: Path) -> Dict[str, Any]:
         "tokens_est": tok,
         "has_ae_rules": _RULES_MARKER in text,
         "cache_busters": busters,
+        "dynamic_includes": dyn_includes,
         "secret_leaks_count": len(secret_hits),
         "secret_leak_lines": secret_hits[:10],
     }
@@ -358,13 +367,24 @@ def run_doctor(
             "fix": "Remove raw secrets from rules/prompt files immediately and rotate affected keys.",
         })
 
-    buster_files = [f for f in rules_files if f["cache_busters"]]
+    dyn_inc_files = [f for f in rules_files if f.get("dynamic_includes")]
+    if dyn_inc_files:
+        score -= 15
+        inc_examples = ", ".join(sorted({inc for f in dyn_inc_files for inc in f["dynamic_includes"]})[:3])
+        findings.append({
+            "severity": "high",
+            "area": "prompt-cache",
+            "message": f"Dynamic state/checkpoint include ({inc_examples}) found in always-on rules: {', '.join(f['display'] for f in dyn_inc_files[:3])}",
+            "fix": "Never @-import mutable .agent-state/* or CHECKPOINT.md/HANDOFF.md in CLAUDE.md/AGENTS.md (invalidates prompt cache prefix on every checkpoint). Load on demand via `ae brief` instead.",
+        })
+
+    buster_files = [f for f in rules_files if [b for b in f["cache_busters"] if b != "dynamic_state_include"]]
     if buster_files:
         score -= 15
         findings.append({
             "severity": "high",
             "area": "prompt-cache",
-            "message": f"Cache-busters ({', '.join(sorted({b for f in buster_files for b in f['cache_busters']}))}) found in {', '.join(f['display'] for f in buster_files[:3])}",
+            "message": f"Cache-busters ({', '.join(sorted({b for f in buster_files for b in f['cache_busters'] if b != 'dynamic_state_include'}))}) found in {', '.join(f['display'] for f in buster_files[:3])}",
             "fix": "Move volatile timestamps/UUIDs/turn counters out of static CLAUDE.md/AGENTS.md files so provider prefix caching stays warm.",
         })
 

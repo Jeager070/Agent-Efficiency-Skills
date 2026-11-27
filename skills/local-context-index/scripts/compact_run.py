@@ -27,6 +27,10 @@ _PY_FAIL_HDR_RE = re.compile(r"^(?:={3,}|-{3,}|FAIL:|ERROR:|FAILED |E\s+|Asserti
 _JS_TS_ERR_RE = re.compile(r"(?:^FAIL\s+|\berror TS\d+:|^\s*●\s+|Expected:|Received:|AssertionError|TypeError:|ReferenceError:|SyntaxError:)")
 _GO_RUST_ERR_RE = re.compile(r"(?:^---\s+FAIL:|^FAIL\t|^error(?:\[E\d+\])?:|^\s*-->\s+|panic:|thread '.*' panicked)")
 _GEN_ERR_RE = re.compile(r"(?i)(?:\berror\b|\bfailed\b|\bfatal\b|\bexception\b|\btraceback\b|\bpanic\b|\bassertion|\berr!|\bexit code [1-9])")
+_WARN_SETUP_RE = re.compile(
+    r"(?i)(?:\b(?:deprecation|user|runtime|resource|future|pytest)?warning\b|\bwarn(?:ing)?\s*:|\berror at (?:setup|teardown) of\b|"
+    r"captured (?:stderr|log|stdout)|conftest\.py|\bfixture\b.*(?:not found|error|warning|deprecated))"
+)
 _SUMMARY_RE = re.compile(
     r"(?i)(?:^Ran \d+ test|^OK\b|^FAILED \(|\d+\s+(?:passed|failed|error|skipped|warnings?)|Test Suites:|Tests:|test result:|BUILD (?:SUCCESS|FAIL)|Found \d+ error)"
 )
@@ -64,45 +68,93 @@ def _dedup_consecutive(lines: Sequence[str]) -> List[str]:
     return out
 
 
-def compress_command_output(raw_text: str, exit_code: int, budget_tokens: int = 800, repo: Optional[Path] = None) -> Tuple[str, Dict[str, Any]]:
-    """Intelligently compress verbose test/build/CLI output into `<= budget_tokens`."""
+def compress_command_output(
+    raw_text: str,
+    exit_code: int,
+    budget_tokens: int = 800,
+    repo: Optional[Path] = None,
+    *,
+    verbose: bool = False,
+) -> Tuple[str, Dict[str, Any]]:
+    """Intelligently compress verbose test/build/CLI output into `<= budget_tokens`.
+
+    Preserves error anchors, fixture/warning context (preventing tunnel vision), and summary footers.
+    Pass `verbose=True` for wider pre-error context and higher warning retention.
+    """
     cleaned = redact_secrets(_strip_ansi_and_cr(raw_text))
     raw_tok = estimate_tokens(cleaned)
     lines = _dedup_consecutive(cleaned.splitlines())
     if not lines:
-        return "(no output)", {"raw_tokens_est": 0, "compact_tokens_est": 3, "token_savings_pct": 0.0, "mode": "empty"}
+        return "(no output)", {
+            "raw_tokens_est": 0, "compact_tokens_est": 3, "token_savings_pct": 0.0,
+            "mode": "empty", "warnings_detected": 0, "warnings_included": 0, "warnings_omitted": 0,
+        }
 
     if raw_tok <= budget_tokens:
         body = "\n".join(lines).strip()
         ctok = estimate_tokens(body)
-        return body, {"raw_tokens_est": raw_tok, "compact_tokens_est": ctok, "token_savings_pct": round(max(0.0, (1.0 - ctok / max(1, raw_tok)) * 100), 1), "mode": "passthrough"}
+        return body, {
+            "raw_tokens_est": raw_tok, "compact_tokens_est": ctok,
+            "token_savings_pct": round(max(0.0, (1.0 - ctok / max(1, raw_tok)) * 100), 1),
+            "mode": "passthrough", "warnings_detected": 0, "warnings_included": 0, "warnings_omitted": 0,
+        }
 
     repo_str = str(repo.resolve()) if repo else ""
     summary_lines: List[str] = []
     error_indices: List[int] = []
+    warning_indices: List[int] = []
     for idx, ln in enumerate(lines):
         if _SUMMARY_RE.search(ln):
             summary_lines.append(ln)
-        if _PY_FAIL_HDR_RE.search(ln) or _JS_TS_ERR_RE.search(ln) or _GO_RUST_ERR_RE.search(ln) or _GEN_ERR_RE.search(ln):
-            if not _PASS_NOISE_RE.search(ln):
-                error_indices.append(idx)
+        is_err = bool(_PY_FAIL_HDR_RE.search(ln) or _JS_TS_ERR_RE.search(ln) or _GO_RUST_ERR_RE.search(ln) or _GEN_ERR_RE.search(ln))
+        if is_err and not _PASS_NOISE_RE.search(ln):
+            error_indices.append(idx)
+        elif _WARN_SETUP_RE.search(ln) and not _PASS_NOISE_RE.search(ln):
+            warning_indices.append(idx)
+
+    # Deduplicate identical warning lines while keeping earliest line index (e.g. fixture warning 40 lines up)
+    unique_warning_indices: List[int] = []
+    seen_warn_text: set[str] = set()
+    for wi in warning_indices:
+        norm_w = lines[wi].strip()
+        if norm_w and norm_w not in seen_warn_text:
+            seen_warn_text.add(norm_w)
+            unique_warning_indices.append(wi)
 
     selected: List[str] = []
+    warnings_kept_idx: set[int] = set()
     if exit_code == 0:
-        mode = "success_summary"
+        mode = "success_summary_verbose" if verbose else "success_summary"
         if summary_lines:
             selected.extend(summary_lines[-10:])
+        warn_cap = 8 if verbose else 3
+        if unique_warning_indices:
+            selected.append("--- warnings/setup ---")
+            for wi in unique_warning_indices[:warn_cap]:
+                selected.append(lines[wi])
+                warnings_kept_idx.add(wi)
         tail = [ln for ln in lines[-12:] if ln.strip() and not _PASS_NOISE_RE.search(ln) and ln not in selected]
         if tail:
             selected.extend(["--- tail ---", *tail[-8:]])
         if not selected:
             selected = lines[-10:]
     else:
-        mode = "failure_focused"
+        mode = "failure_verbose" if verbose else "failure_focused"
         kept_idx: set[int] = set()
-        # Keep tight windows around error/failure anchors, collapsing noisy external stack frames
+        pre_ctx = 6 if verbose else 3
+        post_ctx = 9 if verbose else 6
+        # Preserve fixture/setup warnings above errors so root causes outside the traceback stay visible
+        warn_cap = 16 if verbose else 6
+        warn_pad = 1 if verbose else 0
+        for wi in unique_warning_indices[:warn_cap]:
+            warnings_kept_idx.add(wi)
+            for k in range(max(0, wi - warn_pad), min(len(lines), wi + warn_pad + 1)):
+                ln = lines[k]
+                if not _PASS_NOISE_RE.search(ln):
+                    kept_idx.add(k)
+        # Keep context windows around error/failure anchors, collapsing noisy external stack frames
         for ei in error_indices[:40]:
-            for k in range(max(0, ei - 1), min(len(lines), ei + 6)):
+            for k in range(max(0, ei - pre_ctx), min(len(lines), ei + post_ctx)):
                 ln = lines[k]
                 if _EXTERNAL_FRAME_RE.search(ln) and (not repo_str or repo_str not in ln):
                     continue
@@ -123,16 +175,45 @@ def compress_command_output(raw_text: str, exit_code: int, budget_tokens: int = 
         if not selected:
             selected = lines[:10] + ["... [middle omitted] ..."] + lines[-20:]
 
+    warnings_detected = len(unique_warning_indices)
+    warnings_omitted_pre_cap = max(0, warnings_detected - len(warnings_kept_idx))
+
     # Enforce strict token budget (prioritize summary footer + top failure details)
     header = f"[compressed {len(lines)} lines (~{raw_tok:,} tok) -> budget {budget_tokens} tok | mode={mode}]"
     footer_lines = [s for s in dict.fromkeys(summary_lines[-5:]) if s not in selected[-6:]]
+    warn_notice = (
+        f"... [{warnings_omitted_pre_cap} warning/setup line(s) omitted; inspect full_log or rerun with --verbose]"
+        if warnings_omitted_pre_cap > 0
+        else ""
+    )
     footer_txt = ("\n--- summary ---\n" + "\n".join(footer_lines)) if footer_lines else ""
-    reserve = estimate_tokens(header + "\n" + footer_txt + "\n... [truncated; see full log]")
+    reserve = estimate_tokens(header + "\n" + warn_notice + "\n" + footer_txt + "\n... [truncated; see full log]")
     avail = max(40, budget_tokens - reserve)
 
     kept_lines: List[str] = []
     acc = 0
     truncated = False
+    # If failure mode has early warnings AND late errors, ensure error anchors aren't starved by warnings
+    if exit_code != 0 and unique_warning_indices and error_indices:
+        warn_texts = {lines[wi] for wi in warnings_kept_idx}
+        # Reserve at least 65% of body budget for error/traceback lines
+        warn_budget = max(25, int(avail * 0.30))
+        warn_acc = 0
+        filtered_selected: List[str] = []
+        dropped_warns = 0
+        for ln in selected:
+            if ln in warn_texts:
+                lt = estimate_tokens(ln + "\n")
+                if warn_acc + lt > warn_budget:
+                    dropped_warns += 1
+                    continue
+                warn_acc += lt
+            filtered_selected.append(ln)
+        if dropped_warns > 0:
+            warnings_omitted_pre_cap += dropped_warns
+            warn_notice = f"... [{warnings_omitted_pre_cap} warning/setup line(s) omitted; inspect full_log or rerun with --verbose]"
+        selected = filtered_selected
+
     for ln in selected:
         lt = estimate_tokens(ln + "\n")
         if kept_lines and acc + lt > avail:
@@ -141,15 +222,31 @@ def compress_command_output(raw_text: str, exit_code: int, budget_tokens: int = 
         kept_lines.append(ln)
         acc += lt
 
+    warnings_actually_included = sum(1 for wi in unique_warning_indices if lines[wi] in kept_lines)
+    warnings_omitted = max(0, warnings_detected - warnings_actually_included)
+    if warnings_omitted > 0 and not warn_notice:
+        warn_notice = f"... [{warnings_omitted} warning/setup line(s) omitted; inspect full_log or rerun with --verbose]"
+
     parts = [header, "\n".join(kept_lines)]
+    if warn_notice:
+        parts.append(warn_notice)
     if truncated:
-        parts.append("... [truncated; slice full log path for details]")
+        parts.append("... [truncated; slice full_log path or rerun with --verbose for full context]")
     if footer_txt:
         parts.append(footer_txt.lstrip("\n"))
     compact = "\n".join(p for p in parts if p).strip()
     ctok = estimate_tokens(compact)
     savings = round(max(0.0, (1.0 - ctok / max(1, raw_tok)) * 100), 1)
-    return compact, {"raw_tokens_est": raw_tok, "compact_tokens_est": ctok, "token_savings_pct": savings, "mode": mode, "truncated": truncated}
+    return compact, {
+        "raw_tokens_est": raw_tok,
+        "compact_tokens_est": ctok,
+        "token_savings_pct": savings,
+        "mode": mode,
+        "truncated": truncated,
+        "warnings_detected": warnings_detected,
+        "warnings_included": warnings_actually_included,
+        "warnings_omitted": warnings_omitted,
+    }
 
 
 def _archive_full_log(repo: Path, cmd_display: str, exit_code: int, raw_text: str) -> Optional[str]:
@@ -187,6 +284,7 @@ def run_compact(
     include_trace_slices: bool = True,
     trace_budget_tokens: Optional[int] = None,
     max_trace_frames: int = 4,
+    verbose: bool = False,
 ) -> Dict[str, Any]:
     repo_r = repo.resolve()
     cmd_display = cmd if isinstance(cmd, str) else " ".join(cmd)
@@ -217,7 +315,8 @@ def run_compact(
         raw_out = partial + f"\nERROR: Command timed out after {timeout}s\n"
     duration_ms = round((time.perf_counter() - t0) * 1000, 1)
 
-    compact_txt, stats = compress_command_output(raw_out, exit_code, budget_tokens=budget_tokens, repo=repo_r)
+    eff_budget = max(budget_tokens, 1600) if verbose and budget_tokens == 800 else budget_tokens
+    compact_txt, stats = compress_command_output(raw_out, exit_code, budget_tokens=eff_budget, repo=repo_r, verbose=verbose)
     log_rel = _archive_full_log(repo_r, cmd_display, exit_code, raw_out) if archive_log else None
 
     tp_data: Optional[Dict[str, Any]] = None
@@ -225,7 +324,7 @@ def run_compact(
     if exit_code != 0 and include_trace_slices and raw_out.strip():
         try:
             from idx_trace import format_compact_trace_pack, trace_pack
-            eff_tb = trace_budget_tokens if trace_budget_tokens is not None else min(650, max(250, budget_tokens))
+            eff_tb = trace_budget_tokens if trace_budget_tokens is not None else min(900 if verbose else 650, max(250, eff_budget))
             tp = trace_pack(repo_r, raw_out, budget_tokens=eff_tb, max_frames=max_trace_frames)
             if tp.get("frames_included", 0) > 0:
                 tp_data = tp
@@ -238,7 +337,8 @@ def run_compact(
         "exit_code": exit_code,
         "timed_out": timed_out,
         "duration_ms": duration_ms,
-        "budget_tokens": budget_tokens,
+        "budget_tokens": eff_budget,
+        "verbose": verbose,
         "full_log": log_rel,
         **stats,
         "output": compact_txt,
@@ -259,6 +359,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--shell", dest="shell_cmd", default=None, help="Run command string via shell (alternative to -- <argv...>)")
     ap.add_argument("--no-trace-slices", action="store_true", help="Disable auto-appending in-repo stacktrace code slices on failure")
     ap.add_argument("--trace-budget-tokens", type=int, default=None, help="Token budget for auto-extracted failure stacktrace code slices")
+    ap.add_argument("--verbose", action="store_true", help="Wider pre-error context, higher warning retention & larger default budget (anti-tunnel-vision escalation)")
     ap.add_argument("--format", choices=["compact", "json"], default="compact")
     ap.add_argument("command", nargs=argparse.REMAINDER, help="Command argv after `--`")
     args = ap.parse_args(argv)
@@ -271,6 +372,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         timeout=args.timeout,
         include_trace_slices=not args.no_trace_slices,
         trace_budget_tokens=args.trace_budget_tokens,
+        verbose=args.verbose,
     )
     if args.shell_cmd:
         res = run_compact(args.repo, args.shell_cmd, shell=True, **common_kw)

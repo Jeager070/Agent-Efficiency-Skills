@@ -44,6 +44,14 @@ CACHE_BUSTER_PATTERNS: Tuple[Tuple[str, str, re.Pattern[str], str], ...] = (
         re.compile(r"(?:/tmp/|/var/folders/|/private/var/folders/)[^\s\"']+"),
         "Replace ephemeral temporary paths with repo-relative paths in stable prefixes.",
     ),
+    (
+        "dynamic_state_include", "high",
+        re.compile(
+            r"(?:(?:^|[\s(])@(?:[^\s)]*\.agent-state/[^\s)]+|[^\s)]*(?:CHECKPOINT|HANDOFF|CURRENT_STATE|TASK_QUEUE|MEMORY)\.md\b)"
+            r"|(?i)^\s*(?:include|import|source)\s*[:=]\s*[^\n]*(?:\.agent-state/|(?:CHECKPOINT|HANDOFF|CURRENT_STATE|TASK_QUEUE)\.md\b))"
+        ),
+        "Never include mutable .agent-state/* or CHECKPOINT.md/HANDOFF.md in L0/L1 prefixes; load on demand in L2 via `ae brief`.",
+    ),
 )
 
 

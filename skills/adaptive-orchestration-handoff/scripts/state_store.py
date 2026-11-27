@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import posixpath
 import re
 import stat
+import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -14,6 +16,7 @@ from _ae_core import (
     atomic_write_json,
     atomic_write_text,
     ensure_git_info_exclude,
+    estimate_tokens,
     git_cmd,
     is_secret_path,
     is_within,
@@ -285,14 +288,146 @@ def build_brief(repo: Path, st: Dict[str, Any], task_id: Optional[str] = None, m
     return build_brief_dossier(repo.resolve(), _safe_state_dir(repo), st, tid, max_tokens, _git_snapshot, _file_sha12)
 
 
-def build_session_start(repo: Path, max_tokens: int = 1200) -> Dict[str, Any]:
-    """Single-call compound startup dossier: read-only brief + index & cache summary."""
+def _recent_git_activity(repo: Path, limit: int = 5) -> Dict[str, Any]:
+    snap = _git_snapshot(repo)
+    if not snap.get("is_git"):
+        return {"is_git": False, "commits": [], "dirty_files": [], "dirty_count": 0}
+    commits: List[str] = []
+    try:
+        r_log = git_cmd(repo, ["log", f"-n{max(1, limit)}", "--oneline"], timeout=3)
+        if r_log.returncode == 0 and r_log.stdout.strip():
+            commits = [sanitize_inline(ln) for ln in r_log.stdout.splitlines() if ln.strip()][:limit]
+    except Exception:
+        pass
+    return {
+        "is_git": True,
+        "branch": snap.get("branch", ""),
+        "head": snap.get("head", ""),
+        "commits": commits,
+        "dirty_count": int(snap.get("dirty_count", 0)),
+        "dirty_files": list(snap.get("dirty_files", []))[:15],
+    }
+
+
+def _try_auto_index(repo: Path) -> Optional[Dict[str, Any]]:
+    """Incrementally build or refresh sibling `local-context-index` if available (strictly non-fatal)."""
+    skills_root = Path(__file__).resolve().parents[2]
+    ctx_scripts = skills_root / "local-context-index" / "scripts"
+    if not (ctx_scripts / "context_index.py").is_file():
+        env_dir = os.getenv("AGENT_EFFICIENCY_SKILLS_DIR", "").strip()
+        if env_dir:
+            cand = Path(env_dir).expanduser() / "local-context-index" / "scripts"
+            if (cand / "context_index.py").is_file():
+                ctx_scripts = cand
+    if not (ctx_scripts / "context_index.py").is_file():
+        return None
+    try:
+        if str(ctx_scripts) not in sys.path:
+            sys.path.insert(0, str(ctx_scripts))
+        import context_index  # type: ignore[import-not-found]
+        return context_index.index(repo)
+    except Exception:
+        return None
+
+
+def _read_project_map_excerpt(repo: Path, max_tokens: int) -> str:
+    mp = repo / ".agent-index" / "PROJECT_MAP.md"
+    if max_tokens < 60 or not mp.is_file() or mp.is_symlink():
+        return ""
+    try:
+        resolved = mp.resolve()
+        if not is_within(resolved, repo):
+            return ""
+        raw = resolved.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    if not raw:
+        return ""
+    lines = raw.splitlines()
+    kept: List[str] = []
+    acc = 0
+    truncated = False
+    for ln in lines:
+        lt = estimate_tokens(ln + "\n")
+        if kept and acc + lt > max_tokens:
+            truncated = True
+            break
+        kept.append(ln)
+        acc += lt
+    if truncated:
+        kept.append("... [map truncated to budget — run `ae map` or `ae search \"<q>\"` for more]")
+    return "\n".join(kept)
+
+
+def build_session_start(
+    repo: Path,
+    max_tokens: int = 1400,
+    *,
+    include_map: bool = True,
+    auto_index: bool = False,
+) -> Dict[str, Any]:
+    """Single-call compound startup dossier: brief + recent git activity + optional auto-index & PROJECT_MAP."""
     repo_r = repo.resolve()
+    auto_indexed: Optional[Dict[str, Any]] = None
+    if auto_index:
+        auto_indexed = _try_auto_index(repo_r)
+
     sd, st, exists = load_state_readonly(repo_r)
-    brief = build_brief(repo_r, st, max_tokens=max_tokens)
+    brief_budget = max(300, int(max_tokens * 0.50))
+    brief = build_brief(repo_r, st, max_tokens=brief_budget)
     idx_info = _index_summary_for_files(repo_r, [])
     cache_info = _cache_summary(repo_r, sd)
-    return {"initialized": exists, "index": idx_info, "cache": cache_info, "brief": brief}
+    recent_git = _recent_git_activity(repo_r, limit=5)
+
+    # Assemble single compact markdown dossier so a new window never needs `find`/`ls`/full-file scans
+    parts: List[str] = []
+    has_state = bool(brief.get("has_task") or brief.get("has_checkpoint") or brief.get("active_decisions_count"))
+    if has_state:
+        parts.append(brief["markdown"].rstrip())
+    else:
+        parts.append(f"# Session Resume ({repo_r.name})")
+        parts.append("- State: no active task or checkpoint yet (use `ae checkpoint --note \"...\"` before switching windows).")
+
+    if recent_git.get("is_git"):
+        git_lines = [f"## Recent Workspace Activity ({recent_git.get('branch', '')} @ {recent_git.get('head', '')})"]
+        if recent_git.get("dirty_files"):
+            git_lines.append(f"- Uncommitted changes ({recent_git['dirty_count']}): " + ", ".join(f"`{d}`" for d in recent_git["dirty_files"][:8]))
+        if recent_git.get("commits"):
+            git_lines.append("- Recent commits:")
+            for c in recent_git["commits"][:5]:
+                git_lines.append(f"  - {c}")
+        parts.append("\n".join(git_lines))
+
+    idx_line = (
+        f"- Index: ready ({idx_info.get('indexed_files', 0)} files, {idx_info.get('symbols', 0)} symbols)"
+        if idx_info.get("indexed")
+        else "- Index: not built yet (run `ae index` or `ae resume`)"
+    )
+    parts.append(idx_line)
+
+    footer = '> **Skip repo re-exploration:** Use `ae search "<query>"`, `ae outline <path>`, or `ae slice path:Symbol` directly instead of `find`/`ls` or full-file reads.'
+    used_so_far = estimate_tokens("\n\n".join(parts) + "\n\n" + footer)
+    map_excerpt = ""
+    if include_map and idx_info.get("indexed"):
+        rem_for_map = max_tokens - used_so_far - 25
+        if rem_for_map >= 80:
+            map_excerpt = _read_project_map_excerpt(repo_r, max_tokens=rem_for_map)
+            if map_excerpt:
+                parts.append(map_excerpt)
+
+    parts.append(footer)
+    markdown = "\n\n".join(parts).strip() + "\n"
+    return {
+        "initialized": exists,
+        "auto_indexed": auto_indexed is not None,
+        "index": idx_info,
+        "cache": cache_info,
+        "recent_git": recent_git,
+        "brief": brief,
+        "has_map": bool(map_excerpt),
+        "markdown": markdown,
+        "tokens_est": estimate_tokens(markdown),
+    }
 
 
 def _resolve_task_id(st: Dict[str, Any], supplied: Optional[str]) -> str:

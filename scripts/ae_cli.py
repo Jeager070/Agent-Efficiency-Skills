@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
-AE_VERSION = "1.4.0"
+AE_VERSION = "1.4.1"
 _BAKED_SKILLS_DIR = ""
 
 
@@ -89,7 +89,7 @@ def _usage() -> str:
         "  ae search <query> [flags]               FTS5 + identifier-split search (compact default)\n"
         "  ae symbols [pattern] [flags]            List/search extracted symbols\n"
         "  ae outline <path>                       File outline without implementation bodies\n"
-        "  ae slice <target...> [--max-tokens N]   Slice 1+ targets (`a.py:foo b.py:10-40`)\n"
+        "  ae slice <target...> [--with-header]    Slice 1+ targets (`a.py:foo b.py:10-40`)\n"
         "  ae deps <path> [--depth 2]              Import blast radius (compact default)\n"
         "  ae callgraph <symbol> [--depth 2]       Symbol-level callers/callees\n"
         "  ae refs <target>                        Find importers and references\n"
@@ -98,10 +98,11 @@ def _usage() -> str:
         "  ae diff-pack [--base HEAD]              Token-budgeted diff + symbols + callers\n"
         "  ae trace-pack [--file log | --text ..]  Stacktrace -> in-repo failing function slices\n"
         "  ae tests-for [paths...] [--format cmd]  Find minimal affected test files\n"
-        "  ae run [flags] -- <cmd...>              Run cmd, compress log & auto-slice stacktrace\n"
+        "  ae run [--verbose] -- <cmd...>          Run cmd, compress log, keep warnings & trace\n"
         "\nState, Handoff, Routing & Cache:\n"
-        "  ae brief [--max-tokens 1200]            1-call resume brief with drift check\n"
-        "  ae session-start                        Brief + index readiness in 1 read-only call\n"
+        "  ae resume [--max-tokens 1400]           1-call new-window resume (auto-index + map + git + brief)\n"
+        "  ae session-start [--readonly]           Alias for `ae resume` (pass `--readonly` to skip auto-index)\n"
+        "  ae brief [--max-tokens 1200]            1-call state/checkpoint brief with SHA drift check\n"
         "  ae checkpoint [--note '...']            Zero-friction auto-checkpoint\n"
         "  ae handoff --summary '...' --next '..'  Prepare zero-reexploration HANDOFF.md\n"
         "  ae state <subcmd...>                    Pass through to agent_state.py\n"
@@ -199,10 +200,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(
             "<!-- agent-efficiency:start -->\n"
             "## Agent Efficiency Workflow (`ae`)\n"
-            "- On repos with ≥15 files, prefer `ae search`, `ae outline`, and multi-target `ae slice a.py:foo b.py:10-40 --max-tokens 1200` over full-file reads (skip index ceremony on tiny <15-file single-file edits).\n"
-            "- Wrap noisy test/build commands via `ae run -- <cmd>` (compresses logs by 80–95% and auto-slices failing stacktraces); run `ae tests-for` first to execute only affected tests before the final full suite.\n"
-            "- Use `ae diff-pack` for reviews/resumes, `ae trace-pack` for raw stacktraces, and `ae checkpoint` / `ae brief` before compaction or agent handoffs. Never re-read unchanged files already inspected in the session.\n"
-            "- Audit real local session waste & always-on overhead via `ae audit` and `ae doctor`.\n"
+            "- **START OF EVERY NEW CHAT / WINDOW (FIRST CALL):** On repos with ≥15 files (or whenever `.agent-index/` or `.agent-state/` exists), run `ae resume` FIRST before any `find`, `ls`, `grep`, or `read_file`. It loads checkpoints/handoffs, recent git changes, and `PROJECT_MAP.md` (auto-indexing incrementally) in 1 call — do NOT re-explore the repo afterward.\n"
+            "- **CODE READING:** Use `ae search`, `ae outline`, and multi-target `ae slice a.py:foo b.py:10-40 --max-tokens 1200` over full-file reads (skip index ceremony on tiny <15-file single-file edits). Never re-read unchanged files already inspected in the session.\n"
+            "- **TESTS & DEBUGGING:** Wrap noisy test/build commands via `ae run -- <cmd>` (80–95% log compression + auto-sliced failing stacktraces); run `ae tests-for` first before the full suite; use `ae diff-pack` for reviews and `ae trace-pack` for stacktraces.\n"
+            "- **BEFORE COMPACTION / NEW WINDOW / FINISHING MULTI-STEP WORK:** Run `ae checkpoint --note \"<what changed + exact next step>\"` (or `ae handoff`) so the next window resumes in 1 call with zero re-exploration.\n"
+            "- **DIAGNOSTICS:** Audit real local session waste & always-on overhead read-only via `ae audit` and `ae doctor`.\n"
             "<!-- agent-efficiency:end -->"
         )
         return 0
@@ -262,7 +264,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             forwarded_tail = [*forwarded_tail, "--format", "compact"]
         return int(context_index.main([cmd, *forwarded_tail]))
 
-    if cmd in ("brief", "session-start", "checkpoint", "handoff", "accept", "complete", "state", "audit"):
+    if cmd in ("resume", "brief", "session-start", "checkpoint", "handoff", "accept", "complete", "state", "audit"):
         if orch_dir not in sys.path:
             sys.path.insert(0, orch_dir)
         if cmd == "audit":
@@ -276,7 +278,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if not tail:
                 return int(agent_state.main(["--help"]))
             return int(agent_state.main(tail))
-        forwarded_tail = _maybe_insert_repo(tail, repo, explicit_repo, allow_positional_dir=(cmd in ("brief", "session-start", "checkpoint")))
+        if cmd in ("resume", "session-start"):
+            readonly = "--readonly" in tail
+            clean_tail = [t for t in tail if t != "--readonly"]
+            forwarded_tail = _maybe_insert_repo(clean_tail, repo, explicit_repo, allow_positional_dir=True)
+            if not readonly and not _has_flag(forwarded_tail, "--auto-index") and not any(t in ("-h", "--help") for t in forwarded_tail):
+                forwarded_tail = [*forwarded_tail, "--auto-index"]
+            return int(agent_state.main(["session-start", *forwarded_tail]))
+        forwarded_tail = _maybe_insert_repo(tail, repo, explicit_repo, allow_positional_dir=(cmd in ("brief", "checkpoint")))
         return int(agent_state.main([cmd, *forwarded_tail]))
 
     if cmd == "route":

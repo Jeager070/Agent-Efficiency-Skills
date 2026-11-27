@@ -93,14 +93,30 @@ This repository ships `.claude-plugin/plugin.json` and `.claude-plugin/marketpla
 
 ---
 
-## Reproducible Real-World Benchmarks (Zero API Cost)
+## Reproducible Benchmarks & End-to-End LLM A/B Eval
 
-Run on **any** local or open-source repository (non-destructive copy in a temp dir) — compares against both naive reads **and** a disciplined `rg` + 90-line range-read baseline, and verifies **100% deterministic diagnostic fidelity** (target symbol definitions, `AssertionError`, and exact `>>>` crash line preserved):
+### 1. Deterministic Token & Signal-Preservation Benchmarks (Zero API Cost)
+
+Run on **any** local or open-source repository (non-destructive copy in a temp dir) — measures token reduction against both naive reads **and** a disciplined `rg` + 90-line range-read baseline, and verifies **deterministic diagnostic & fixture-warning preservation** (target symbol definitions, `AssertionError`, fixture warning 35+ lines above the traceback, and exact `>>>` crash line preserved):
+
+> **Scope note:** These zero-API-cost benchmarks measure *token reduction and deterministic signal preservation*, not LLM solve rate. To measure end-to-end Pass@1 solve rate, turn count, and net cached API cost with real models, run the A/B harness below.
 
 ```bash
 python3 benchmarks/benchmark_efficiency.py --repo . --format md
 # Benchmark multiple OSS repos side by side (e.g. local clones of Flask & a TS app):
 python3 benchmarks/benchmark_efficiency.py --repo /path/to/flask --repo /path/to/ts-app --format md
+```
+
+### 2. End-to-End LLM A/B Evaluation (`benchmarks/eval_llm_ab.py`)
+
+Evaluates 5 realistic multi-file bugfix tasks — including deliberate **tunnel-vision stress cases** (fixture warning 35+ lines before traceback, module-level constant side effects, enclosing class `__init__` regressions) — comparing a `baseline` arm (`grep` + `read_file` + raw tests) against an `ae` arm (`ae search`/`slice --with-header`/`run --verbose` + full-read escape hatch) on **Pass@1 solve rate, turns, context escalations, cache hit rate, and USD cost**:
+
+```bash
+# Offline deterministic smoke/harness check (0 API cost — verifies all 5 bugs fail & patches pass):
+python3 benchmarks/eval_llm_ab.py --mode mock --format md
+
+# Live end-to-end A/B evaluation against a real LLM (requires ANTHROPIC_API_KEY, OPENAI_API_KEY, or litellm):
+python3 benchmarks/eval_llm_ab.py --mode live --model claude-sonnet-4-20250514 --format md
 ```
 
 ### Measured on `agent-efficiency-skills` (78 files, 617 symbols, Apple Silicon, Python 3.9 stdlib)
@@ -152,8 +168,9 @@ ae trace-pack --file err.log                    # Raw stacktrace -> exact in-rep
 ae diff-pack --base HEAD --budget-tokens 2500   # Budgeted diff + touched symbols + callers
 
 # Session Memory & Handoff
+ae resume                                       # 1-call new-window resume (auto-index + PROJECT_MAP + git + brief)
 ae checkpoint --note "Ready for review"         # Zero-friction checkpoint (CHECKPOINT.md)
-ae brief                                        # 1-call resume brief with live SHA drift check
+ae brief                                        # 1-call state/checkpoint brief with live SHA drift check
 ae handoff --summary "..." --next "..."         # Zero-reexploration HANDOFF.md
 ```
 
@@ -172,6 +189,18 @@ python3 mcp/server.py --profile core --list-tools
 ```
 
 ---
+
+## Guardrails, Prompt-Cache Hygiene & Runtime Support Tiers
+
+- **Anti-Tunnel-Vision Safeguards:**
+  - `ae run` preserves fixture/setup warnings above errors, emits an explicit omission notice if warnings exceed budget, archives the complete redacted `full_log`, and supports `--verbose` for wider pre-error context.
+  - `ae slice --with-header` prepends compact file imports, module-level constants, and the enclosing class header within the token budget; `ae trace-pack` uses an asymmetric pre-crash window (`-6/+3`) on long functions.
+  - [rules/AGENT_RULES.md](rules/AGENT_RULES.md) enforces an explicit escalation rule: if root cause is unclear or a fix fails once, widen context (`--with-header`, `--verbose`, `full_log`, or full file read) instead of burning extra turns.
+- **Prompt-Cache Golden Rule:** Never `@import` mutable `.agent-state/*` files (`CHECKPOINT.md`, `HANDOFF.md`, `CURRENT_STATE.md`) into always-on `CLAUDE.md` / `AGENTS.md` / `.cursor/rules/`. `ae doctor` and `ae cache lint` flag dynamic state includes automatically, and `ae brief` omits ticking TTL countdowns so repeated briefs stay byte-stable. (`ae savings` tracks gross local I/O reduction; verify net provider cache hit rate via `ae audit`.)
+- **Core vs. Runtime Support Tiers (Maintenance Boundary):**
+  - **Core engine (runtime-agnostic):** `ae index`, `search`, `outline`, `slice`, `deps`, `callgraph`, `tests-for`, `run`, `trace-pack`, `diff-pack`, `doctor`, `checkpoint`, `brief` depend only on local files + Git and never break from IDE format changes.
+  - **Tier 1 (CI fixture-verified adapters):** Transcript parsers & hooks for **Claude Code**, **Gemini CLI / Antigravity**, and **Codex**.
+  - **Tier 2 (Best-effort / community adapters):** **Cursor**, **OpenCode**, **Windsurf**, **Copilot**, **Cline** (path mappings + best-effort `ae audit` parsers). If any client changes its log schema, `ae audit` surfaces an explicit **Schema-Drift Warning** instead of silently reporting zero usage.
 
 ## Parser Fidelity & Safety Guarantees
 

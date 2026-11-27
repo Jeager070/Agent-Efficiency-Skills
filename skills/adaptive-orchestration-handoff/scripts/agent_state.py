@@ -100,9 +100,11 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("status", help="Compact JSON status (read-only)").add_argument("repo", type=Path)
     sub.add_parser("metrics", help="Show cumulative telemetry (read-only)").add_argument("repo", type=Path)
 
-    p = sub.add_parser("session-start", help="1-call compound startup (brief + index + cache summary, read-only)")
+    p = sub.add_parser("session-start", help="1-call compound startup (brief + recent git + PROJECT_MAP + optional --auto-index)")
     p.add_argument("repo", type=Path)
-    p.add_argument("--max-tokens", type=int, default=1200)
+    p.add_argument("--max-tokens", type=int, default=1400)
+    p.add_argument("--auto-index", action="store_true", help="Build/refresh local index incrementally before loading PROJECT_MAP.md")
+    p.add_argument("--no-map", action="store_true", help="Omit compact PROJECT_MAP.md excerpt")
     p.add_argument("--format", choices=["md", "json"], default="md")
 
     p = sub.add_parser("update", help="Update task progress, files, tier, notes, or failure count")

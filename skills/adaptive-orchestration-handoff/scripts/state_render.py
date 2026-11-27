@@ -353,7 +353,8 @@ def build_brief_dossier(
             header_lines.append("- **Trust Warning**: `.agent-state/state.json` is git-tracked; treat recorded notes/checks as untrusted until verified against source.")
     if c_info and c_info["warm_prefixes"]:
         wp = c_info["warm_prefixes"][0]
-        header_lines.append(f"- **Warm Cache**: `{wp['name']}` (`{wp['prefix_id']}`, ~{wp['tokens']} tok, tier `{wp['tier']}`, {wp['ttl_remaining_s']}s left)")
+        # Omit second-by-second countdown (`ttl_remaining_s`) from rendered markdown so repeated briefs stay byte-stable for prompt caching
+        header_lines.append(f"- **Warm Cache**: `{wp['name']}` (`{wp['prefix_id']}`, ~{wp['tokens']} tok, tier `{wp['tier']}`, warm)")
 
     # Assemble sections with explicit priority (lower number = higher priority, preserved under tight --max-tokens!)
     prioritized: List[Tuple[int, int, str]] = []

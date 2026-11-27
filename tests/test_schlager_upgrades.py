@@ -351,13 +351,57 @@ class TestSchlagerUpgrades(unittest.TestCase):
 
         # Python package entrypoint (`python3 -m agent_efficiency.cli --version`)
         r_pkg = subprocess.run([sys.executable, "-m", "agent_efficiency.cli", "--version"], cwd=ROOT, capture_output=True, text=True, check=True)
-        self.assertIn("ae 1.4.0", r_pkg.stdout)
+        self.assertIn("ae 1.4.1", r_pkg.stdout)
 
         # Real-repo benchmark fidelity checks pass on this repo
         rb = benchmark_efficiency.run_real_repo_benchmark(ROOT)
         self.assertTrue(rb["fidelity_checks"]["all_passed"])
         md = benchmark_efficiency.format_real_repo_markdown([rb])
         self.assertIn("| PASS |", md)
+
+    def test_7_ae_resume_auto_index_map_git_and_checkpoint_gemini_hook(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "handoff_proj"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "T"], cwd=repo, check=True)
+            (repo / "src").mkdir()
+            (repo / "src" / "auth.py").write_text("def verify_jwt(token: str) -> bool:\n    return len(token) > 4\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "feat: add jwt check"], cwd=repo, check=True)
+            # Dirty edit in workspace WITHOUT any manual checkpoint or index yet
+            (repo / "src" / "auth.py").write_text("def verify_jwt(token: str) -> bool:\n    return len(token) > 8\n", encoding="utf-8")
+
+            # 1. `ae resume` on cold repo auto-builds index + includes PROJECT_MAP + recent git commit + dirty file!
+            r_res = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "ae_cli.py"), "-C", str(repo), "resume"],
+                capture_output=True, text=True, encoding="utf-8", check=True,
+            )
+            self.assertTrue((repo / ".agent-index" / "index.sqlite3").is_file())
+            self.assertIn("feat: add jwt check", r_res.stdout)
+            self.assertIn("src/auth.py", r_res.stdout)
+            self.assertIn("Project Map", r_res.stdout)
+            self.assertIn("Skip repo re-exploration", r_res.stdout)
+
+            # 2. Checkpoint WITHOUT formal `start` surfaces in BOTH `ae resume` AND `brief --format gemini-hook`!
+            subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "ae_cli.py"), "-C", str(repo), "checkpoint", "--note", "Next: add unit test for verify_jwt"],
+                capture_output=True, text=True, encoding="utf-8", check=True,
+            )
+            r_res2 = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "ae_cli.py"), "-C", str(repo), "resume"],
+                capture_output=True, text=True, encoding="utf-8", check=True,
+            )
+            self.assertIn("Next: add unit test for verify_jwt", r_res2.stdout)
+
+            r_gh = subprocess.run(
+                [sys.executable, str(ROOT / "skills" / "adaptive-orchestration-handoff" / "scripts" / "agent_state.py"), "brief", str(repo), "--format", "gemini-hook"],
+                capture_output=True, text=True, encoding="utf-8", check=True,
+            )
+            gh_payload = json.loads(r_gh.stdout)
+            self.assertIn("hookSpecificOutput", gh_payload)
+            self.assertIn("Next: add unit test for verify_jwt", gh_payload["hookSpecificOutput"]["additionalContext"])
 
 
 if __name__ == "__main__":
