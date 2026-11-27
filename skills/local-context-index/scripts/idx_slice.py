@@ -31,7 +31,8 @@ def _extract_file_context_header(
     """Build a compact anti-tunnel-vision header: imports, top-level constants, and enclosing class signature."""
     parts: List[str] = []
     syms, raw_imports = extract_symbols_and_imports(content, lang)
-    imports = _compact_imports_list(raw_imports)[:15]
+    imp_names = [imp[0] if isinstance(imp, (tuple, list)) else str(imp) for imp in raw_imports]
+    imports = _compact_imports_list(imp_names)[:15]
     if imports:
         parts.append(f"# [header] imports: {', '.join(imports)}")
 
@@ -45,13 +46,19 @@ def _extract_file_context_header(
     if consts:
         parts.append("# [header] module constants:\n" + "\n".join(consts))
 
-    # If slicing a nested method (`Class.method`), include the enclosing class/struct/impl declaration line
+    # If slicing a nested method (`Class.method`), include the enclosing class/struct/impl signature + constructor signature
     if matched_symbol and "." in (matched_symbol.get("qualified_name") or ""):
         parent_name = matched_symbol["qualified_name"].rsplit(".", 1)[0]
+        cur_name = matched_symbol.get("name") or ""
         for _name, qname, kind, ln, end_ln, sig, _doc in syms:
             if (qname == parent_name or _name == parent_name) and ln < slice_start <= end_ln:
                 parts.append(f"# [header] enclosing {kind} (L{ln}-{end_ln}): {sig}")
                 break
+        if cur_name not in ("__init__", "constructor", "new"):
+            for _name, qname, kind, ln, end_ln, sig, _doc in syms:
+                if _name in ("__init__", "constructor", "new") and qname.rsplit(".", 1)[0] == parent_name and ln < slice_start:
+                    parts.append(f"# [header] constructor (L{ln}-{end_ln}): {sig}")
+                    break
     return "\n".join(parts)
 
 

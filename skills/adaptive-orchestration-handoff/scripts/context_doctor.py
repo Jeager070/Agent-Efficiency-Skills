@@ -34,7 +34,7 @@ _CACHE_BUSTER_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
 # Detect dynamic/volatile state file imports inside always-loaded rules (e.g. `@.agent-state/CHECKPOINT.md`)
 _DYNAMIC_INCLUDE_RE = re.compile(
     r"(?:(?:^|[\s(])@(?:[^\s)]*\.agent-state/[^\s)]+|[^\s)]*(?:CHECKPOINT|HANDOFF|CURRENT_STATE|TASK_QUEUE|MEMORY)\.md\b)"
-    r"|(?im)^\s*(?:include|import|source)\s*[:=]\s*[^\n]*(?:\.agent-state/|(?:CHECKPOINT|HANDOFF|CURRENT_STATE|TASK_QUEUE)\.md\b))"
+    r"|(?im:^\s*(?:include|import|source)\s*[:=]\s*[^\n]*(?:\.agent-state/|(?:CHECKPOINT|HANDOFF|CURRENT_STATE|TASK_QUEUE)\.md\b)))"
 )
 
 _DEFAULT_MCP_SCHEMA_TOKENS = 650

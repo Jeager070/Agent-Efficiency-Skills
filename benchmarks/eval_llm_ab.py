@@ -91,6 +91,7 @@ def build_eval_tasks() -> List[EvalTask]:
     t1_files = {
         **common_filler,
         "src/config.py": (
+            "from __future__ import annotations\n\n"
             "DEFAULT_TIMEZONE_AWARE = False\n\n"
             "def parse_mode(env_val: str | None) -> bool:\n"
             "    if env_val is None:\n"
@@ -98,8 +99,9 @@ def build_eval_tasks() -> List[EvalTask]:
             "    return env_val.strip().lower() in ('1', 'true', 'utc')\n"
         ),
         "src/scheduler.py": (
+            "from __future__ import annotations\n"
             "from src.config import parse_mode\n\n"
-            + _filler_py("sched_pad", count=14)
+            + _filler_py("sched_pad", count=30)
             + "\ndef format_schedule_stamp(iso_date: str, env_mode: str | None = None) -> str:\n"
             "    aware = parse_mode(env_mode)\n"
             "    return f'{iso_date}Z' if aware else iso_date\n"
@@ -125,10 +127,11 @@ def build_eval_tasks() -> List[EvalTask]:
     t2_files = {
         **common_filler,
         "src/retry_client.py": (
+            "from __future__ import annotations\n"
             "import time\n\n"
             "DEFAULT_MAX_RETRIES = 0  # Bug: should allow 2 retries by default\n"
             "BACKOFF_BASE_MS = 10\n\n"
-            + _filler_py("retry_pad", count=14)
+            + _filler_py("retry_pad", count=30)
             + "\nclass RetryClient:\n"
             "    def __init__(self, max_retries: int | None = None):\n"
             "        self.max_retries = DEFAULT_MAX_RETRIES if max_retries is None else max_retries\n\n"
@@ -176,7 +179,7 @@ def build_eval_tasks() -> List[EvalTask]:
         ),
         "src/auth_service.py": (
             "from src.auth_store import TokenStore\n\n"
-            + _filler_py("auth_pad", count=12)
+            + _filler_py("auth_pad", count=30)
             + "\ndef rotate_refresh_token(store: TokenStore, tid: str) -> str:\n"
             "    rec = store.get(tid)\n"
             "    if not rec:\n"
@@ -209,7 +212,7 @@ def build_eval_tasks() -> List[EvalTask]:
     t4_files = {
         **common_filler,
         "src/quota.py": (
-            _filler_py("quota_pad", count=14)
+            _filler_py("quota_pad", count=30)
             + "\ndef calculate_remaining_quota(limit: int, used: int, reserved: int = 0) -> int:\n"
             "    # Bug: forgets to subtract reserved tokens and clamp at 0\n"
             "    return limit - used\n"
@@ -235,8 +238,11 @@ def build_eval_tasks() -> List[EvalTask]:
             "    def __init__(self, strict: bool = False):\n"
             "        self.strict = strict\n\n"
             + "\n".join(
-                f"    def _norm_{i}(self, x: str) -> str:\n        return x.strip().lower()\n"
-                for i in range(25)
+                f"    def _norm_{i}(self, x: str) -> str:\n"
+                f"        \"\"\"Normalize field {i} with whitespace stripping and canonical lowercasing.\"\"\"\n"
+                f"        cleaned = x.strip().lower()\n"
+                f"        return cleaned or 'default_{i}'\n"
+                for i in range(40)
             )
             + "\n    def validate_payload(self, data: dict) -> bool:\n"
             "        if self.strict and 'tenant_id' not in data:\n"
@@ -261,18 +267,18 @@ def build_eval_tasks() -> List[EvalTask]:
             task_id="fixture_warning_bug",
             category="tunnel-vision:log-warning",
             prompt="Fix the failing test in `tests/test_scheduler.py` so `format_schedule_stamp` returns UTC Z-suffixed timestamps by default.",
-            test_cmd=[sys.executable, "-m", "unittest", "tests/test_scheduler.py"],
+            test_cmd=[sys.executable, "-B", "-m", "unittest", "tests/test_scheduler.py"],
             files=t1_files,
             ground_truth_patch={"src/config.py": ("DEFAULT_TIMEZONE_AWARE = False", "DEFAULT_TIMEZONE_AWARE = True")},
             ae_hint_query="DEFAULT_TIMEZONE_AWARE parse_mode",
-            ae_hint_target="src/config.py:1-6",
+            ae_hint_target="src/config.py:1-8",
             needs_header_or_warning=True,
         ),
         EvalTask(
             task_id="module_constant_side_effect",
             category="tunnel-vision:module-const",
             prompt="Fix `tests/test_retry_client.py`: `RetryClient()` should retry transient `RuntimeError`s by default.",
-            test_cmd=[sys.executable, "-m", "unittest", "tests/test_retry_client.py"],
+            test_cmd=[sys.executable, "-B", "-m", "unittest", "tests/test_retry_client.py"],
             files=t2_files,
             ground_truth_patch={"src/retry_client.py": ("DEFAULT_MAX_RETRIES = 0", "DEFAULT_MAX_RETRIES = 2")},
             ae_hint_query="RetryClient execute",
@@ -283,7 +289,7 @@ def build_eval_tasks() -> List[EvalTask]:
             task_id="multi_file_auth_contract",
             category="multi-file-bug",
             prompt="Fix `tests/test_auth_service.py`: replaying an already-used refresh token must revoke its entire token family.",
-            test_cmd=[sys.executable, "-m", "unittest", "tests/test_auth_service.py"],
+            test_cmd=[sys.executable, "-B", "-m", "unittest", "tests/test_auth_service.py"],
             files=t3_files,
             ground_truth_patch={
                 "src/auth_service.py": (
@@ -299,7 +305,7 @@ def build_eval_tasks() -> List[EvalTask]:
             task_id="noisy_suite_deep_failure",
             category="noisy-log-debug",
             prompt="Fix `tests/test_quota.py`: `calculate_remaining_quota` must subtract `reserved` and never return negative values.",
-            test_cmd=[sys.executable, "-m", "unittest", "tests/test_quota.py"],
+            test_cmd=[sys.executable, "-B", "-m", "unittest", "tests/test_quota.py"],
             files=t4_files,
             ground_truth_patch={
                 "src/quota.py": (
@@ -315,7 +321,7 @@ def build_eval_tasks() -> List[EvalTask]:
             task_id="config_init_regression",
             category="tunnel-vision:enclosing-class",
             prompt="Fix `tests/test_validator.py`: `PayloadValidator()` should default to strict tenant validation.",
-            test_cmd=[sys.executable, "-m", "unittest", "tests/test_validator.py"],
+            test_cmd=[sys.executable, "-B", "-m", "unittest", "tests/test_validator.py"],
             files=t5_files,
             ground_truth_patch={
                 "src/validator.py": (
@@ -346,6 +352,7 @@ def _verify_task_tests(repo: Path, task: EvalTask) -> Tuple[bool, str]:
         text=True,
         encoding="utf-8",
         errors="replace",
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
         timeout=30,
     )
     return proc.returncode == 0, proc.stdout or ""
@@ -488,7 +495,7 @@ def _run_mock_arm(task: EvalTask, arm: str) -> Dict[str, Any]:
             return out
 
         if arm == "baseline":
-            # Disciplined baseline: run raw tests -> grep -> read full target files -> edit -> re-run raw tests
+            # Standard baseline: run raw tests -> grep -> read candidate source files in full -> edit -> re-run raw tests
             step("run_tests", {})
             step("grep", {"query": task.ae_hint_query.split()[0]})
             for rel_p in sorted(set(list(task.ground_truth_patch.keys()) + [task.ae_hint_target.split(":")[0]])):
@@ -497,24 +504,27 @@ def _run_mock_arm(task: EvalTask, arm: str) -> Dict[str, Any]:
                 step("edit_file", {"path": rel_p, "old": old, "new": new})
             step("run_tests", {})
         else:
-            # AE arm: ae_run -> ae_search -> ae_slice (with --with-header escalation when needed) -> edit -> ae_run
+            # AE arm: ae_run gives compressed output + fixture warnings + auto-sliced failing trace frames;
+            # then use targeted `ae_slice` (with `--with-header` escalation for module-const / enclosing-class bugs)
             run_out = step("ae_run", {"budget_tokens": 500})
-            step("ae_search", {"query": task.ae_hint_query})
-            # Exercise real anti-tunnel-vision escalation on header/class tasks
             if task.task_id == "module_constant_side_effect":
+                # Escalate with `--with-header` to expose module constant `DEFAULT_MAX_RETRIES = 0` in 1 call
                 sl_out = step("ae_slice", {"target": task.ae_hint_target, "with_header": True, "max_tokens": 600})
                 if "DEFAULT_MAX_RETRIES" not in sl_out:
                     step("read_file", {"path": "src/retry_client.py", "start_line": 1, "end_line": 30})
             elif task.task_id == "config_init_regression":
+                # Escalate with `--with-header`: surfaces enclosing class + `__init__(self, strict: bool = False)` directly!
                 sl_out = step("ae_slice", {"target": task.ae_hint_target, "with_header": True, "max_tokens": 600})
-                if "__init__" not in sl_out:
+                if "strict: bool = False" not in sl_out:
                     step("ae_slice", {"target": "src/validator.py:PayloadValidator.__init__", "max_tokens": 400})
             elif task.task_id == "fixture_warning_bug":
-                # Fixture warning survived in ae_run -> slice only src/config.py directly!
+                # Fixture warning survived in ae_run -> locate & slice only `src/config.py`
                 if "DEFAULT_TIMEZONE_AWARE" not in run_out:
                     step("ae_run", {"verbose": True, "budget_tokens": 1400})
+                step("ae_search", {"query": task.ae_hint_query})
                 step("ae_slice", {"target": task.ae_hint_target, "max_tokens": 400})
             else:
+                # Trace slices already pointed to target symbol -> slice exact symbol(s) directly
                 step("ae_slice", {"target": task.ae_hint_target, "max_tokens": 600})
             for rel_p, (old, new) in task.ground_truth_patch.items():
                 step("edit_file", {"path": rel_p, "old": old, "new": new})
@@ -773,10 +783,10 @@ def format_markdown(rep: Dict[str, Any]) -> str:
         "|---|---:|---:|---:|",
         f"| Solve Rate (Pass@1) | {b['solved']}/{b['tasks']} ({b['solve_rate_pct']}%) | **{a['solved']}/{a['tasks']} ({a['solve_rate_pct']}%)** | {s['solve_rate_delta_pp']:+.1f} pp |",
         f"| Avg Turns / Task | {b['avg_turns']} | **{a['avg_turns']}** | {a['avg_turns'] - b['avg_turns']:+.2f} |",
-        f"| Total Input Tokens | {b['total_input_tokens']:,} | **{a['total_input_tokens']:,}** | **-{s['input_token_reduction_pct']}%** |",
+        f"| Total Input Tokens | {b['total_input_tokens']:,} | **{a['total_input_tokens']:,}** | **{-s['input_token_reduction_pct']:+.1f}%** |",
         f"| Cache Hit Rate | {b['cache_hit_rate_pct']}% | {a['cache_hit_rate_pct']}% | {a['cache_hit_rate_pct'] - b['cache_hit_rate_pct']:+.1f} pp |",
         f"| Context Escalations (`--with-header`/`--verbose`/full) | 0 | {a['total_escalations']} | — |",
-        f"| Est. Episode Cost (USD) | ${b['est_total_cost_usd']:.5f} | **${a['est_total_cost_usd']:.5f}** | **-{s['cost_reduction_pct']}%** |",
+        f"| Est. Episode Cost (USD) | ${b['est_total_cost_usd']:.5f} | **${a['est_total_cost_usd']:.5f}** | **{-s['cost_reduction_pct']:+.1f}%** |",
         "",
         "## Per-Task Breakdown",
         "",
