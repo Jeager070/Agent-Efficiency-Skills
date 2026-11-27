@@ -56,10 +56,16 @@ def run_init(
     mcp_profile: str = "core",
     setup_runtime_hooks: bool = False,
     auto_wrap: bool = False,
+    enforce: bool = False,
     setup_git_hooks: bool = False,
     run_index: bool = True,
     dry_run: bool = False,
 ) -> Dict[str, Any]:
+    if enforce:
+        install_mcp = True
+        mcp_profile = "core"
+        setup_runtime_hooks = True
+        install_rules = True
     h = (home or Path.home()).expanduser().resolve()
     repo_r = (repo or Path.cwd()).expanduser().resolve()
     table = _runtime_targets_for_home(h)
@@ -86,6 +92,7 @@ def run_init(
     installed_results: List[Dict[str, Any]] = []
     primary_skills_dir: Optional[Path] = None
     pretool_hook_path: Optional[Path] = None
+    gate_hook_path: Optional[Path] = None
 
     for idx_i, rt in enumerate(chosen):
         spec = table[rt]
@@ -110,12 +117,15 @@ def run_init(
             primary_skills_dir = spec["skills"]
         if res.get("pretool_hook"):
             pretool_hook_path = Path(str(res["pretool_hook"]))
+        if res.get("gate_hook"):
+            gate_hook_path = Path(str(res["gate_hook"]))
 
     # Optional repo-level setup (only if target repo looks like a project directory)
     is_git = (repo_r / ".git").exists()
     hooks_results: List[Dict[str, Any]] = []
-    if setup_runtime_hooks or auto_wrap:
+    if setup_runtime_hooks or auto_wrap or enforce:
         hook_clients = [c for c in ("claude", "gemini") if c in chosen] or ["claude"]
+        gate_target = gate_hook_path if (gate_hook_path and gate_hook_path.is_file()) else setup_hooks.GATE_SCRIPT
         for hc in hook_clients:
             hcfg = setup_hooks.generate_runtime_hooks(
                 hc,
@@ -125,6 +135,8 @@ def run_init(
                 auto_wrap=auto_wrap,
                 pretool_script=pretool_hook_path if (pretool_hook_path and pretool_hook_path.is_file()) else None,
             )
+            if enforce and hc == "claude":
+                hcfg["config"]["hooks"]["PreToolUse"] = setup_hooks.generate_gate_hooks(gate_target)["PreToolUse"]
             written = False
             if not dry_run:
                 target = Path(hcfg["target_file"])
@@ -133,7 +145,18 @@ def run_init(
                 merged = setup_hooks.merge_runtime_hooks(existing, hcfg["config"]["hooks"])
                 target.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
                 written = True
-            hooks_results.append({"client": hc, "target_file": hcfg["target_file"], "auto_wrap": auto_wrap, "written": written})
+            hooks_results.append({"client": hc, "target_file": hcfg["target_file"], "auto_wrap": auto_wrap, "enforce": enforce, "written": written})
+        if enforce and "gemini" in chosen:
+            gemini_hooks_target = h / ".gemini" / "config" / "hooks.json"
+            gate_cfg = setup_hooks.generate_gate_hooks(gate_target)
+            g_written = False
+            if not dry_run:
+                gemini_hooks_target.parent.mkdir(parents=True, exist_ok=True)
+                g_existing = json.loads(gemini_hooks_target.read_text(encoding="utf-8")) if gemini_hooks_target.is_file() else {}
+                g_merged = setup_hooks.merge_runtime_hooks(g_existing, gate_cfg)
+                gemini_hooks_target.write_text(json.dumps(g_merged, indent=2) + "\n", encoding="utf-8")
+                g_written = True
+            hooks_results.append({"client": "gemini-gate", "target_file": str(gemini_hooks_target), "auto_wrap": False, "enforce": True, "written": g_written})
 
     git_hooks_res: Optional[Dict[str, Any]] = None
     if setup_git_hooks and is_git:
@@ -234,6 +257,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--profile", choices=sorted(installer.SKILL_PROFILES.keys()), default="ide", help="Skill bundle: 'ide' (2 core skills, default) or 'full' (adds pipeline prompt-cache-manager)")
     ap.add_argument("--hooks", action="store_true", help="Write non-destructive runtime hooks (SessionStart, PostToolUse, PreCompact, Stop + safe hint-only PreToolUse)")
     ap.add_argument("--auto-wrap", action="store_true", help="Opt-in: enable PreToolUse shell rewrite for simple pipe-free test/build commands (implies --hooks)")
+    ap.add_argument("--enforce", action="store_true", help="Deterministic v2.0 enforcement: install MCP (--profile core), PreToolUse gate hook (ae_gate.py), and hard workflow rules")
     ap.add_argument("--git-hooks", action="store_true", help="Install worktree-aware Git post-commit/checkout/merge auto-reindex hooks")
     ap.add_argument("--mcp", action="store_true", help="Install standalone MCP server and print lean `--profile core` config")
     ap.add_argument("--mcp-profile", choices=["core", "ide", "full"], default="core", help="MCP tool profile when --mcp is set (default: core = 7 tools)")
@@ -256,6 +280,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         mcp_profile=args.mcp_profile,
         setup_runtime_hooks=args.hooks,
         auto_wrap=args.auto_wrap,
+        enforce=args.enforce,
         setup_git_hooks=args.git_hooks,
         run_index=not args.no_index,
         dry_run=args.dry_run,

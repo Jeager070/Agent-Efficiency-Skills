@@ -15,6 +15,7 @@ SKILLS_DIR = ROOT / "skills"
 MCP_SRC = ROOT / "mcp" / "server.py"
 CLI_SRC = ROOT / "scripts" / "ae_cli.py"
 PRETOOL_SRC = ROOT / "scripts" / "pretool_hook.py"
+GATE_SRC = ROOT / "scripts" / "ae_gate.py"
 MANAGE_SRC = ROOT / "scripts" / "ae_manage.py"
 RULES_SRC = ROOT / "rules" / "AGENT_RULES.md"
 DEFAULT_MCP_TARGET = Path.home() / ".agent-efficiency" / "mcp"
@@ -192,6 +193,7 @@ def install_skills(
 
     cli_installed: Optional[str] = None
     hooks_installed: Optional[str] = None
+    gate_installed: Optional[str] = None
     if install_cli and CLI_SRC.is_file():
         cli_dst = cli_target.expanduser().resolve()
         if not dry_run:
@@ -204,7 +206,7 @@ def install_skills(
                 cmd_shim.write_text(f'@echo off\r\n"{sys.executable}" "%~dp0{cli_dst.name}" %*\r\n', encoding="utf-8")
         cli_installed = str(cli_dst)
         actions.append({"skill": "ae-cli", "action": f"{'would_' if dry_run else ''}install_cli", "target": cli_installed})
-        # Also install standalone pretool_hook.py & ae_manage.py alongside CLI so hooks/uninstall work even if source repo moves
+        # Also install standalone pretool_hook.py, ae_gate.py & ae_manage.py alongside CLI so hooks/uninstall work even if source repo moves
         hooks_dir = (cli_dst.parent.parent / "share" / "agent-efficiency" / "hooks") if str(cli_target) != str(DEFAULT_CLI_TARGET) else DEFAULT_HOOKS_TARGET
         if PRETOOL_SRC.is_file():
             pt_dst = hooks_dir.expanduser().resolve() / "pretool_hook.py"
@@ -214,6 +216,14 @@ def install_skills(
                 pt_dst.chmod(0o755)
             hooks_installed = str(pt_dst)
             actions.append({"skill": "pretool-hook", "action": f"{'would_' if dry_run else ''}install_hook", "target": hooks_installed})
+        if GATE_SRC.is_file():
+            gt_dst = hooks_dir.expanduser().resolve() / "ae_gate.py"
+            if not dry_run:
+                gt_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(GATE_SRC, gt_dst)
+                gt_dst.chmod(0o755)
+            gate_installed = str(gt_dst)
+            actions.append({"skill": "ae-gate", "action": f"{'would_' if dry_run else ''}install_gate", "target": gate_installed})
         if MANAGE_SRC.is_file():
             mg_dst = hooks_dir.expanduser().resolve() / "ae_manage.py"
             if not dry_run:
@@ -229,7 +239,7 @@ def install_skills(
         rules_installed = str(rt)
         actions.append({"skill": "agent-rules", "action": act, "target": rules_installed})
 
-    return {"target_dir": str(target_dir), "profile": profile, "mode": mode, "dry_run": dry_run, "verified": verify, "mcp_server": mcp_installed, "cli_bin": cli_installed, "pretool_hook": hooks_installed, "rules_file": rules_installed, "actions": actions}
+    return {"target_dir": str(target_dir), "profile": profile, "mode": mode, "dry_run": dry_run, "verified": verify, "mcp_server": mcp_installed, "cli_bin": cli_installed, "pretool_hook": hooks_installed, "gate_hook": gate_installed, "rules_file": rules_installed, "actions": actions}
 
 
 def uninstall_skills(

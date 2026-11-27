@@ -224,9 +224,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "<!-- agent-efficiency:start -->\n"
             "## Agent Efficiency Workflow (`ae`)\n"
             "- **START OF EVERY NEW CHAT / WINDOW (FIRST CALL):** On repos with ≥15 files (or whenever `.agent-index/` or `.agent-state/` exists), run `ae resume` FIRST before any `find`, `ls`, `grep`, or `read_file`. It loads checkpoints/handoffs, recent git changes, and `PROJECT_MAP.md` (auto-indexing incrementally) in 1 call — do NOT re-explore the repo afterward.\n"
-            "- **CODE READING:** Use `ae search`, `ae outline`, and multi-target `ae slice a.py:foo b.py:10-40 --max-tokens 1200` over full-file reads (skip index ceremony on tiny <15-file single-file edits). Never re-read unchanged files already inspected in the session.\n"
-            "- **TESTS & DEBUGGING:** Wrap noisy test/build commands via `ae run -- <cmd>` (compresses logs, keeps fixture/setup warnings, archives `full_log` + auto-slices failing stacktraces); run `ae tests-for` first before the full suite; use `ae diff-pack` for reviews and `ae trace-pack` for stacktraces.\n"
-            "- **ANTI-TUNNEL-VISION ESCALATION:** If a bug's root cause isn't visible in the slice/log or a fix fails once, stop narrow-slicing — widen context via `ae slice --with-header`, `ae run --verbose`, the archived `full_log`, or a full file/fixture read.\n"
+            "- **CODE READING & BATCH READS:** Use `ae_inspect` / `ae search` / `ae outline` and ONE batched `ae_slice` call (`a.py:foo a.py:bar --max-tokens 1200`) instead of sequential mini-reads. Never re-read unchanged files already inspected in the session; state a 1-line reason before widening context.\n"
+            "- **TESTS & DEBUGGING:** Wrap ALL build/test commands via `ae run -- <cmd>` (or `ae_run_compact`); run `ae tests-for` first before the full suite; use `ae diff-pack` for reviews and `ae trace-pack` for stacktraces.\n"
+            "- **ANTI-TUNNEL-VISION ESCALATION:** If a bug's root cause isn't visible in the slice/log or a fix fails once, state a 1-line reason and widen context via `ae slice --with-header`, `ae run --verbose`, or the archived `full_log`.\n"
             "- **BEFORE COMPACTION / NEW WINDOW / FINISHING MULTI-STEP WORK:** Run `ae checkpoint --note \"<what changed + exact next step>\"` (or `ae handoff`) so the next window resumes in 1 call with zero re-exploration. Never `@import` `.agent-state/*` or `CHECKPOINT.md` in always-on rules (breaks prompt caching).\n"
             "- **DIAGNOSTICS:** Audit real local session waste & always-on overhead read-only via `ae audit` and `ae doctor`.\n"
             "<!-- agent-efficiency:end -->"
@@ -274,13 +274,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return int(ae_manage.main([sub_name, *forwarded]))
 
     if cmd == "hook":
-        if not tail or tail[0] != "pretool":
-            raise SystemExit("Usage: ae hook pretool [--client claude|gemini] [--mode hint|rewrite] [--repo <dir>]")
-        sdir = _resolve_scripts_dir("pretool_hook.py")
+        if not tail or tail[0] not in ("pretool", "gate"):
+            raise SystemExit("Usage: ae hook <pretool|gate> [--client claude|gemini] [--mode hint|rewrite] [--repo <dir>]")
+        target_script = "ae_gate.py" if tail[0] == "gate" else "pretool_hook.py"
+        sdir = _resolve_scripts_dir(target_script)
         if sdir is None:
-            raise SystemExit("pretool_hook.py not found. Re-run `ae init` or `install.py --install-cli`.")
+            raise SystemExit(f"{target_script} not found. Re-run `ae init` or `install.py --install-cli`.")
         if str(sdir) not in sys.path:
             sys.path.insert(0, str(sdir))
+        if tail[0] == "gate":
+            import ae_gate  # type: ignore[import-not-found]
+            return int(ae_gate.main(tail[1:]))
         import pretool_hook  # type: ignore[import-not-found]
         return int(pretool_hook.main(tail[1:]))
 

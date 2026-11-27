@@ -18,9 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 INDEX_SCRIPT = ROOT / "skills" / "local-context-index" / "scripts" / "context_index.py"
 STATE_SCRIPT = ROOT / "skills" / "adaptive-orchestration-handoff" / "scripts" / "agent_state.py"
 PRETOOL_SCRIPT = ROOT / "scripts" / "pretool_hook.py"
+GATE_SCRIPT = ROOT / "scripts" / "ae_gate.py"
 MCP_SERVER = ROOT / "mcp" / "server.py"
 INSTALLED_MCP_DEFAULT = Path.home() / ".agent-efficiency" / "mcp" / "server.py"
 INSTALLED_PRETOOL_DEFAULT = Path.home() / ".agent-efficiency" / "hooks" / "pretool_hook.py"
+INSTALLED_GATE_DEFAULT = Path.home() / ".agent-efficiency" / "hooks" / "ae_gate.py"
 
 MARKER_START = "# >>> AgentEfficiency >>>"
 MARKER_END = "# <<< AgentEfficiency <<<"
@@ -230,6 +232,27 @@ def generate_runtime_hooks(
     return {
         "target_file": str(repo_r / ".gemini" / "settings.json"),
         "config": {"hooks": g_hooks},
+    }
+
+
+def generate_gate_hooks(gate_script: Optional[Path] = None) -> Dict[str, List[Dict[str, Any]]]:
+    """Build deterministic PreToolUse gate hook config (`matcher: .*`) for Antigravity & Claude Code."""
+    gs = (
+        gate_script.expanduser().resolve()
+        if gate_script is not None
+        else (INSTALLED_GATE_DEFAULT if INSTALLED_GATE_DEFAULT.is_file() else GATE_SCRIPT)
+    )
+    py = _shell_quote(sys.executable)
+    cmd = f"{py} {_shell_quote(str(gs))}"
+    return {
+        "PreToolUse": [
+            {
+                "matcher": ".*",
+                "hooks": [
+                    {"name": "agent-efficiency-gate", "type": "command", "command": cmd, "timeout": 5000}
+                ],
+            }
+        ]
     }
 
 
