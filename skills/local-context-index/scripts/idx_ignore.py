@@ -8,7 +8,10 @@ from typing import Any, Dict, List, Sequence, Set, Tuple
 
 from _ae_core import HARD_SECRET_PATH_RE, is_secret_path, is_within, normalize_rel_path
 
-MAX_BYTES_DEFAULT = 4_000_000
+MAX_BYTES_DEFAULT = 350_000
+DATA_DUMP_MAX_BYTES = 100_000
+DATA_DUMP_EXTS: Set[str] = {".json", ".csv", ".txt", ".xml"}
+CONTEXT_TRAP_EXTS: Set[str] = {".spv", ".bin", ".o", ".obj", ".a", ".dylib", ".so", ".dll", ".exe", ".map"}
 DEFAULT_MAP_BUDGET_TOKENS = 1_500
 
 # Directories excluded at any depth
@@ -149,7 +152,7 @@ def load_repo_config(repo: Path) -> Dict[str, Any]:
                     and loaded.get("use_gitignore", True) is True
                 ):
                     loaded = dict(loaded)
-                    loaded["max_file_bytes"] = MAX_BYTES_DEFAULT
+                    loaded["max_file_bytes"] = 4_000_000
                 cfg.update(loaded)
         except Exception:
             pass
@@ -213,6 +216,28 @@ def should_traverse_dir(
         if _matches_gitignore(norm, "", pat) or p.startswith(norm + "/"):
             return True
     return not is_ignored(norm, extra_excludes, gitignore_rules, extra_includes)
+
+
+def is_explicitly_included(rel: str, extra_includes: Sequence[str] = ()) -> bool:
+    norm = normalize_rel_path(rel)
+    if not norm or not extra_includes:
+        return False
+    return any(_matches_gitignore(norm, "", pat) for pat in extra_includes)
+
+
+def is_minified_filename(rel: str) -> bool:
+    name = Path(rel).name.lower()
+    return ".min." in name and name.endswith((".js", ".mjs", ".cjs", ".css"))
+
+
+def is_context_trap_filename(rel: str) -> bool:
+    p = Path(rel)
+    name = p.name.lower()
+    if p.suffix.lower() in CONTEXT_TRAP_EXTS:
+        return True
+    if name.endswith((".js.map", ".css.map")):
+        return True
+    return False
 
 
 def is_binary_bytes(raw: bytes) -> bool:

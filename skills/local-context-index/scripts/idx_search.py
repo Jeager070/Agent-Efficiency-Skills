@@ -101,8 +101,10 @@ def search(repo: Path, query: str, limit: int = 8, lang: Optional[str] = None, p
             f_cols, s_cols = set(), set()
         f_bm25 = "bm25(files_fts, 8.0, 4.0, 5.0, 1.0, 4.5)" if "ident_tokens" in f_cols else "bm25(files_fts, 8.0, 4.0, 5.0, 1.0)"
         s_bm25 = "bm25(symbols_fts, 1.0, 8.0, 6.0, 1.0, 3.0, 2.0, 6.0)" if "ident_tokens" in s_cols else "bm25(symbols_fts, 1.0, 8.0, 6.0, 1.0, 3.0, 2.0)"
+        f_tbl_cols = {r[1] for r in db.execute("PRAGMA table_info(files)")}
+        join_cond = "f.id = files_fts.rowid" if "id" in f_tbl_cols else "f.path = files_fts.path"
         try:
-            for p, rk in db.execute(f"SELECT f.path, {f_bm25} AS r FROM files_fts JOIN files f ON f.path = files_fts.path WHERE files_fts MATCH ?{and_f} ORDER BY r LIMIT ?", [fts_q, *fparams, max(limit * 4, 30)]):
+            for p, rk in db.execute(f"SELECT f.path, {f_bm25} AS r FROM files_fts JOIN files f ON {join_cond} WHERE files_fts MATCH ?{and_f} ORDER BY r LIMIT ?", [fts_q, *fparams, max(limit * 4, 30)]):
                 scores[p] += max(0.5, -float(rk))
         except sqlite3.OperationalError:
             pass

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -12,9 +13,20 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from _ae_core import atomic_write_text, ensure_git_info_exclude, estimate_tokens, file_lock, git_cmd, redact_secrets, sanitize_inline
-from idx_db import assert_not_symlink_artifact, build_project_map, db_open, ensure_safe_artifact_dir, split_identifier_tokens
+from _ae_core import atomic_write_text, ensure_git_info_exclude, estimate_tokens, file_lock, git_cmd, normalize_rel_path, redact_secrets, sanitize_inline
+from idx_db import (
+    assert_not_symlink_artifact,
+    build_project_map,
+    db_open,
+    ensure_safe_artifact_dir,
+    fts_delete_all_files,
+    fts_delete_file,
+    fts_insert_file,
+    split_identifier_tokens,
+)
 from idx_ignore import (
+    DATA_DUMP_EXTS,
+    DATA_DUMP_MAX_BYTES,
     DEFAULT_MAP_BUDGET_TOKENS,
     EXCLUDED_DIRS,
     MAX_BYTES_DEFAULT,
@@ -22,8 +34,11 @@ from idx_ignore import (
     SUPPORTED_EXTS,
     GitIgnoreRule,
     is_binary_bytes,
+    is_context_trap_filename,
+    is_explicitly_included,
     is_ignored,
     is_minified_blob,
+    is_minified_filename,
     load_dir_gitignore,
     load_gitignore_rules,
     load_repo_config,
@@ -79,6 +94,60 @@ def _resolve_call_targets(
         db.executemany("UPDATE calls SET dst_path=?, dst_symbol=? WHERE rowid=?", updates)
 
 
+def _iter_candidate_files(
+    repo: Path,
+    eff_gi: bool,
+    extra_excludes: List[str],
+    gi_rules: List[GitIgnoreRule],
+    extra_includes: List[str],
+) -> Tuple[List[Tuple[str, Path]], int]:
+    """Collect candidate files via fast `git ls-files` in git repos, falling back to `os.walk`."""
+    if eff_gi and not extra_includes and (repo / ".git").exists():
+        try:
+            r = subprocess.run(
+                ["git", "-c", "core.fsmonitor=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+                cwd=str(repo),
+                capture_output=True,
+                timeout=15,
+            )
+            if r.returncode == 0:
+                candidates: List[Tuple[str, Path]] = []
+                skipped = 0
+                for raw_entry in r.stdout.split(b"\x00"):
+                    if not raw_entry:
+                        continue
+                    rel = normalize_rel_path(raw_entry.decode("utf-8", errors="replace"))
+                    if not rel:
+                        continue
+                    if is_ignored(rel, extra_excludes, (), extra_includes):
+                        skipped += 1
+                        continue
+                    candidates.append((rel, repo / rel))
+                candidates.sort(key=lambda item: item[0])
+                return candidates, skipped
+        except Exception:
+            pass
+
+    candidates = []
+    skipped = 0
+    for dirpath, dirnames, filenames in os.walk(repo, topdown=True, followlinks=False):
+        dp = Path(dirpath)
+        rel_dir = "" if dp == repo else dp.relative_to(repo).as_posix()
+        if eff_gi and rel_dir:
+            gi_rules.extend(load_dir_gitignore(dp, rel_dir))
+        dirnames[:] = [
+            d for d in sorted(dirnames)
+            if should_traverse_dir(f"{rel_dir}/{d}" if rel_dir else d, d, extra_excludes, gi_rules, extra_includes)
+        ]
+        for fname in sorted(filenames):
+            rel = f"{rel_dir}/{fname}" if rel_dir else fname
+            if is_ignored(rel, extra_excludes, gi_rules, extra_includes):
+                skipped += 1
+                continue
+            candidates.append((rel, dp / fname))
+    return candidates, skipped
+
+
 def index(
     repo: Path,
     force: bool = False,
@@ -104,7 +173,7 @@ def index(
         db, has_fts = db_open(repo, read_only=False)
         try:
             if force and has_fts:
-                db.execute("DELETE FROM files_fts")
+                fts_delete_all_files(db)
                 db.execute("DELETE FROM symbols_fts")
             if force:
                 db.execute("DELETE FROM calls")
@@ -112,107 +181,132 @@ def index(
             seen: Set[str] = set()
             changed_paths: Set[str] = set()
             skipped_large: List[Dict[str, Any]] = []
-            changed = unchanged = skipped = 0
+            changed = unchanged = 0
+            candidates, skipped = _iter_candidate_files(repo, eff_gi, extra_excludes, gi_rules, extra_includes)
 
-            for dirpath, dirnames, filenames in os.walk(repo, topdown=True, followlinks=False):
-                dp = Path(dirpath)
-                rel_dir = "" if dp == repo else dp.relative_to(repo).as_posix()
-                if eff_gi and rel_dir:
-                    gi_rules.extend(load_dir_gitignore(dp, rel_dir))
-                dirnames[:] = [
-                    d for d in sorted(dirnames)
-                    if should_traverse_dir(f"{rel_dir}/{d}" if rel_dir else d, d, extra_excludes, gi_rules, extra_includes)
-                ]
-
-                for fname in sorted(filenames):
-                    rel = f"{rel_dir}/{fname}" if rel_dir else fname
-                    full = dp / fname
-                    if is_ignored(rel, extra_excludes, gi_rules, extra_includes):
-                        skipped += 1
-                        continue
-                    if full.is_symlink():
-                        try:
-                            resolved_rel = full.resolve().relative_to(repo).as_posix()
-                        except Exception:
-                            skipped += 1
-                            continue
-                        if is_ignored(resolved_rel, extra_excludes, gi_rules, extra_includes):
-                            skipped += 1
-                            continue
-                    if full.suffix.lower() not in SUPPORTED_EXTS and fname.lower() not in SUPPORTED_BASENAMES:
-                        skipped += 1
-                        continue
+            for rel, full in candidates:
+                fname = full.name
+                if full.is_symlink():
                     try:
-                        st = full.stat()
-                        if not stat.S_ISREG(st.st_mode):
+                        resolved_rel = full.resolve().relative_to(repo).as_posix()
+                    except Exception:
+                        skipped += 1
+                        continue
+                    if is_ignored(resolved_rel, extra_excludes, gi_rules, extra_includes):
+                        skipped += 1
+                        continue
+                explicit_inc = is_explicitly_included(rel, extra_includes)
+                if not explicit_inc:
+                    if is_minified_filename(rel):
+                        skipped += 1
+                        try:
+                            sz = full.stat().st_size
+                        except OSError:
+                            sz = 0
+                        skipped_large.append({"path": rel, "bytes": sz, "reason": "minified_blob"})
+                        continue
+                    if is_context_trap_filename(rel):
+                        skipped += 1
+                        try:
+                            sz = full.stat().st_size
+                        except OSError:
+                            sz = 0
+                        skipped_large.append({"path": rel, "bytes": sz, "reason": "context_trap"})
+                        continue
+                    if full.suffix.lower() in DATA_DUMP_EXTS:
+                        try:
+                            st_d = full.stat()
+                            if stat.S_ISREG(st_d.st_mode) and st_d.st_size > DATA_DUMP_MAX_BYTES:
+                                skipped += 1
+                                skipped_large.append({"path": rel, "bytes": st_d.st_size, "reason": "large_data_dump"})
+                                continue
+                        except OSError:
                             skipped += 1
                             continue
-                        if st.st_size > max_bytes:
-                            skipped += 1
-                            skipped_large.append({"path": rel, "bytes": st.st_size, "reason": "exceeds_max_file_bytes"})
-                            continue
-                        raw = full.read_bytes()
-                    except OSError:
+                if full.suffix.lower() not in SUPPORTED_EXTS and fname.lower() not in SUPPORTED_BASENAMES:
+                    skipped += 1
+                    continue
+                try:
+                    st = full.stat()
+                    if not stat.S_ISREG(st.st_mode):
                         skipped += 1
                         continue
-                    if is_binary_bytes(raw):
+                    if st.st_size > max_bytes:
                         skipped += 1
+                        skipped_large.append({"path": rel, "bytes": st.st_size, "reason": "exceeds_max_file_bytes"})
                         continue
-                    if is_minified_blob(raw):
-                        skipped += 1
-                        skipped_large.append({"path": rel, "bytes": len(raw), "reason": "minified_blob"})
-                        continue
+                    raw = full.read_bytes()
+                except OSError:
+                    skipped += 1
+                    continue
+                if is_binary_bytes(raw):
+                    skipped += 1
+                    continue
+                if is_minified_blob(raw):
+                    skipped += 1
+                    skipped_large.append({"path": rel, "bytes": len(raw), "reason": "minified_blob"})
+                    continue
 
-                    digest = hashlib.sha256(raw).hexdigest()
-                    seen.add(rel)
-                    old = db.execute("SELECT sha FROM files WHERE path=?", (rel,)).fetchone()
-                    if old and old[0] == digest and not force:
-                        unchanged += 1
-                        continue
+                digest = hashlib.sha256(raw).hexdigest()
+                seen.add(rel)
+                old_row = db.execute(
+                    "SELECT id, sha, summary, symbols_text, content, ident_tokens FROM files WHERE path=?",
+                    (rel,),
+                ).fetchone()
+                if old_row and old_row[1] == digest and not force:
+                    unchanged += 1
+                    continue
 
-                    content = redact_secrets(raw.decode("utf-8", errors="replace"))
-                    lang = full.suffix.lower().lstrip(".") or full.name.lower()
-                    line_count = content.count("\n") + (1 if content and not content.endswith("\n") else 0)
-                    syms, raw_imports, summary = extract_file_metadata(content, lang)
-                    raw_calls = extract_calls(content, lang, syms)
+                content = redact_secrets(raw.decode("utf-8", errors="replace"))
+                lang = full.suffix.lower().lstrip(".") or full.name.lower()
+                line_count = content.count("\n") + (1 if content and not content.endswith("\n") else 0)
+                syms, raw_imports, summary = extract_file_metadata(content, lang)
+                raw_calls = extract_calls(content, lang, syms)
+                sym_text = " ".join(f"{s[0]} {s[1]} {s[5]}" for s in syms)
+                file_ident = split_identifier_tokens(f"{rel} {sym_text} {content}", max_tokens=2000)
 
-                    if old or force:
-                        db.execute("DELETE FROM symbols WHERE path=?", (rel,))
-                        if not force:
-                            db.execute("DELETE FROM calls WHERE src_path=?", (rel,))
-                    dedup_imps = list(dict.fromkeys(i for i, _ in raw_imports))
-                    db.execute(
-                        "INSERT OR REPLACE INTO files(path, sha, size, lines, tokens_est, mtime, language, summary, imports_json, content) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                        (rel, digest, len(raw), line_count, estimate_tokens(content), st.st_mtime, lang, summary, json.dumps(dedup_imps, ensure_ascii=False), content),
-                    )
+                if old_row or force:
+                    db.execute("DELETE FROM symbols WHERE path=?", (rel,))
+                    if not force:
+                        db.execute("DELETE FROM calls WHERE src_path=?", (rel,))
+                if has_fts and old_row and not force:
+                    fts_delete_file(db, old_row[0], rel, old_row[2], old_row[3], old_row[4], old_row[5])
+                    db.execute("DELETE FROM symbols_fts WHERE path=?", (rel,))
+
+                dedup_imps = list(dict.fromkeys(i for i, _ in raw_imports))
+                cur = db.execute(
+                    "INSERT OR REPLACE INTO files(path, sha, size, lines, tokens_est, mtime, language, summary, imports_json, content, symbols_text, ident_tokens) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (rel, digest, len(raw), line_count, estimate_tokens(content), st.st_mtime, lang, summary, json.dumps(dedup_imps, ensure_ascii=False), content, sym_text, file_ident),
+                )
+                new_rowid = int(cur.lastrowid)
+                if syms:
+                    db.executemany("INSERT INTO symbols(path, name, qualified_name, kind, line, end_line, signature, doc) VALUES(?,?,?,?,?,?,?,?)", [(rel, *s) for s in syms])
+                if raw_calls:
+                    db.executemany("INSERT INTO calls(src_path, src_symbol, callee_name, dst_path, dst_symbol, line) VALUES(?,?,?,NULL,NULL,?)", [(rel, sq, cn, ln) for sq, cn, ln in raw_calls])
+                if has_fts:
+                    fts_insert_file(db, new_rowid, rel, summary, sym_text, content, file_ident)
                     if syms:
-                        db.executemany("INSERT INTO symbols(path, name, qualified_name, kind, line, end_line, signature, doc) VALUES(?,?,?,?,?,?,?,?)", [(rel, *s) for s in syms])
-                    if raw_calls:
-                        db.executemany("INSERT INTO calls(src_path, src_symbol, callee_name, dst_path, dst_symbol, line) VALUES(?,?,?,NULL,NULL,?)", [(rel, sq, cn, ln) for sq, cn, ln in raw_calls])
-                    if has_fts:
-                        if old and not force:
-                            db.execute("DELETE FROM files_fts WHERE path=?", (rel,))
-                            db.execute("DELETE FROM symbols_fts WHERE path=?", (rel,))
-                        sym_text = " ".join(f"{s[0]} {s[1]} {s[5]}" for s in syms)
-                        file_ident = split_identifier_tokens(f"{rel} {sym_text} {content}", max_tokens=2000)
-                        db.execute("INSERT INTO files_fts(path, summary, symbols_text, content, ident_tokens) VALUES(?,?,?,?,?)", (rel, summary, sym_text, content, file_ident))
-                        if syms:
-                            db.executemany(
-                                "INSERT INTO symbols_fts(path, name, qualified_name, kind, signature, doc, ident_tokens) VALUES(?,?,?,?,?,?,?)",
-                                [(rel, s[0], s[1], s[2], s[5], s[6], split_identifier_tokens(f"{s[0]} {s[1]} {s[5]}", max_tokens=60)) for s in syms],
-                            )
-                    changed += 1
-                    changed_paths.add(rel)
+                        db.executemany(
+                            "INSERT INTO symbols_fts(path, name, qualified_name, kind, signature, doc, ident_tokens) VALUES(?,?,?,?,?,?,?)",
+                            [(rel, s[0], s[1], s[2], s[5], s[6], split_identifier_tokens(f"{s[0]} {s[1]} {s[5]}", max_tokens=60)) for s in syms],
+                        )
+                changed += 1
+                changed_paths.add(rel)
 
-            removed = {r[0] for r in db.execute("SELECT path FROM files")} - seen
-            for rel in removed:
-                db.execute("DELETE FROM files WHERE path=?", (rel,))
+            existing_rows = db.execute("SELECT id, path, summary, symbols_text, content, ident_tokens FROM files").fetchall()
+            removed: Set[str] = set()
+            for fid, rel, sm, stxt, ct, itok in existing_rows:
+                if rel in seen:
+                    continue
+                removed.add(rel)
+                if has_fts:
+                    fts_delete_file(db, fid, rel, sm, stxt, ct, itok)
+                    db.execute("DELETE FROM symbols_fts WHERE path=?", (rel,))
+                db.execute("DELETE FROM files WHERE id=?", (fid,))
                 db.execute("DELETE FROM symbols WHERE path=?", (rel,))
                 db.execute("DELETE FROM edges WHERE src_path=? OR dst_path=?", (rel, rel))
                 db.execute("DELETE FROM calls WHERE src_path=? OR dst_path=?", (rel, rel))
-                if has_fts:
-                    db.execute("DELETE FROM files_fts WHERE path=?", (rel,))
-                    db.execute("DELETE FROM symbols_fts WHERE path=?", (rel,))
 
             if changed > 0 or removed or force:
                 ws_aliases = load_workspace_aliases(repo, seen)

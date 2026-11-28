@@ -346,7 +346,7 @@ class TestTop5Upgrades(unittest.TestCase):
 
             # Verify `-C` flag works from outside repo
             r_st = subprocess.run([*ae_cmd, "-C", str(repo), "status"], cwd=base, capture_output=True, text=True, encoding="utf-8", check=True, env=env)
-            self.assertEqual(json.loads(r_st.stdout)["schema_version"], 5)
+            self.assertEqual(json.loads(r_st.stdout)["schema_version"], 6)
 
             # Verify `ae rules-snippet` outputs marker-wrapped workflow rules
             r_rules = subprocess.run([*ae_cmd, "rules-snippet"], cwd=base, capture_output=True, text=True, encoding="utf-8", check=True, env=env)

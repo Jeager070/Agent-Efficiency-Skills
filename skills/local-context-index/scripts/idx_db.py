@@ -26,7 +26,7 @@ from idx_ignore import (
     should_traverse_dir,
 )
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 _FTS5_AVAILABLE: Optional[bool] = None
 
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{2,}")
@@ -73,9 +73,11 @@ def split_identifier_tokens(text: str, max_tokens: int = 600) -> str:
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS files (
-    path TEXT PRIMARY KEY, sha TEXT NOT NULL, size INTEGER NOT NULL, lines INTEGER NOT NULL,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path TEXT UNIQUE NOT NULL, sha TEXT NOT NULL, size INTEGER NOT NULL, lines INTEGER NOT NULL,
     tokens_est INTEGER NOT NULL, mtime REAL NOT NULL, language TEXT NOT NULL,
-    summary TEXT NOT NULL, imports_json TEXT NOT NULL, content TEXT NOT NULL
+    summary TEXT NOT NULL, imports_json TEXT NOT NULL, content TEXT NOT NULL,
+    symbols_text TEXT NOT NULL DEFAULT '', ident_tokens TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS symbols (
     path TEXT NOT NULL, name TEXT NOT NULL, qualified_name TEXT NOT NULL, kind TEXT NOT NULL,
@@ -97,9 +99,52 @@ CREATE INDEX IF NOT EXISTS idx_calls_callee ON calls(callee_name);
 """
 
 FTS_SQL = """
-CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(path, summary, symbols_text, content, ident_tokens, tokenize='unicode61 tokenchars _');
-CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts USING fts5(path, name, qualified_name, kind, signature, doc, ident_tokens, tokenize='unicode61 tokenchars _');
+CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
+    path, summary, symbols_text, content, ident_tokens,
+    content='files', content_rowid='id', tokenize='unicode61 tokenchars _'
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts USING fts5(
+    path, name, qualified_name, kind, signature, doc, ident_tokens,
+    tokenize='unicode61 tokenchars _'
+);
 """
+
+
+def fts_insert_file(
+    db: sqlite3.Connection,
+    rowid: int,
+    path: str,
+    summary: str,
+    symbols_text: str,
+    content: str,
+    ident_tokens: str,
+) -> None:
+    """Insert a row into external-content `files_fts`."""
+    db.execute(
+        "INSERT INTO files_fts(rowid, path, summary, symbols_text, content, ident_tokens) VALUES(?,?,?,?,?,?)",
+        (rowid, path, summary, symbols_text, content, ident_tokens),
+    )
+
+
+def fts_delete_file(
+    db: sqlite3.Connection,
+    rowid: int,
+    path: str,
+    summary: str,
+    symbols_text: str,
+    content: str,
+    ident_tokens: str,
+) -> None:
+    """Delete an existing row from external-content `files_fts` using prior values."""
+    db.execute(
+        "INSERT INTO files_fts(files_fts, rowid, path, summary, symbols_text, content, ident_tokens) VALUES('delete',?,?,?,?,?,?)",
+        (rowid, path, summary, symbols_text, content, ident_tokens),
+    )
+
+
+def fts_delete_all_files(db: sqlite3.Connection) -> None:
+    """Clear external-content `files_fts` cleanly on full rebuild."""
+    db.execute("INSERT INTO files_fts(files_fts) VALUES('delete-all')")
 
 
 def assert_not_symlink_artifact(path: Path, repo: Path) -> None:
@@ -175,9 +220,12 @@ def db_open(repo: Path, read_only: bool = False) -> Tuple[sqlite3.Connection, bo
     assert_not_symlink_artifact(db_path, repo)
 
     def _init_writable() -> Tuple[sqlite3.Connection, bool]:
+        is_new_db = not db_path.exists() or db_path.stat().st_size == 0
         conn = sqlite3.connect(db_path, timeout=15.0)
         try:
             conn.execute("PRAGMA trusted_schema=OFF")
+            if is_new_db:
+                conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
 
@@ -200,6 +248,10 @@ def db_open(repo: Path, read_only: bool = False) -> Tuple[sqlite3.Connection, bo
                 for tbl in ("files_fts", "symbols_fts", "calls", "edges", "symbols", "files", "meta"):
                     conn.execute(f"DROP TABLE IF EXISTS {tbl}")
                 conn.commit()
+                conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
+                conn.execute("VACUUM")
+            elif not tables:
+                conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
 
             conn.executescript(SCHEMA_SQL)
             if has_fts:

@@ -215,7 +215,7 @@ class TestIDEPowerFeatures(unittest.TestCase):
             idx = context_index.index(repo)
             self.assertGreater(idx["resolved_calls"], 0)
             st = context_index.status(repo)
-            self.assertEqual(st["schema_version"], 5)
+            self.assertEqual(st["schema_version"], 6)
             self.assertIn(st["parser_backend"], ("stdlib", "tree-sitter"))
 
             # Verify tsconfig `@/*`, workspace `@acme/shared`, and `go.mod` module imports all resolved!
