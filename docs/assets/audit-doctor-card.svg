@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="422" viewBox="0 0 960 422" role="img" aria-label="ae audit session waste receipt and ae doctor context bloat analyzer">
-  <rect width="960" height="422" rx="14" fill="#0d1117"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="442" viewBox="0 0 960 442" role="img" aria-label="ae audit session waste receipt and ae doctor context bloat analyzer">
+  <rect width="960" height="442" rx="14" fill="#0d1117"/>
 
   <!-- Left Panel: ae audit -->
-  <rect x="16" y="16" width="456" height="390" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <rect x="16" y="16" width="456" height="410" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
   <circle cx="36" cy="36" r="5" fill="#ff5f56"/>
   <circle cx="52" cy="36" r="5" fill="#ffbd2e"/>
   <circle cx="68" cy="36" r="5" fill="#27c93f"/>
@@ -27,7 +27,7 @@
   <text x="28" y="384" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">└───────────────────────────────────────────┘</text>
 
   <!-- Right Panel: ae doctor + savings -->
-  <rect x="488" y="16" width="456" height="390" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <rect x="488" y="16" width="456" height="410" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
   <circle cx="508" cy="36" r="5" fill="#ff5f56"/>
   <circle cx="524" cy="36" r="5" fill="#ffbd2e"/>
   <circle cx="540" cy="36" r="5" fill="#27c93f"/>
@@ -42,12 +42,13 @@
   <text x="500" y="194" fill="#58a6ff" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">│ Rules/Prompt ████░░░░░░░░░░ ~1.4k (21%)   │</text>
   <text x="500" y="213" fill="#bc8cff" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">│ Skill Descs  ██░░░░░░░░░░░░ ~0.6k ( 9%)   │</text>
   <text x="500" y="232" fill="#ff7b72" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">│ MCP Schemas  ██████████████ ~4.8k (70%)   │</text>
-  <text x="500" y="251" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">└───────────────────────────────────────────┘</text>
-  <text x="500" y="270" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve"></text>
-  <text x="500" y="289" fill="#d29922" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">Top Actionable Fixes:</text>
-  <text x="500" y="308" fill="#ff7b72" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">[HIGH] Switch MCP to --profile core (-2.8k/t)</text>
-  <text x="500" y="327" fill="#d29922" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">[WARN] Cache-buster UUID found in CLAUDE.md</text>
-  <text x="500" y="346" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve"></text>
-  <text x="500" y="365" fill="#58a6ff" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">$ ae savings --statusline</text>
-  <text x="500" y="384" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">ae: -142.3k tok (-86%, ~$0.43 saved / 7d)</text>
+  <text x="500" y="251" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">│ Enforcement: ACTIVE (ae_gate)             │</text>
+  <text x="500" y="270" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">└───────────────────────────────────────────┘</text>
+  <text x="500" y="289" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve"></text>
+  <text x="500" y="308" fill="#d29922" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">Top Actionable Fixes:</text>
+  <text x="500" y="327" fill="#ff7b72" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">[HIGH] Use --no-mcp or --profile core (-4.2k)</text>
+  <text x="500" y="346" fill="#d29922" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">[WARN] Cache-buster UUID found in CLAUDE.md</text>
+  <text x="500" y="365" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve"></text>
+  <text x="500" y="384" fill="#58a6ff" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">$ ae savings --statusline</text>
+  <text x="500" y="403" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="12.5" xml:space="preserve">ae: -142.3k tok (-86%, ~$0.43 saved / 7d)</text>
 </svg>

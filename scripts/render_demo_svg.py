@@ -134,21 +134,22 @@ def render_audit_doctor_svg() -> str:
         (CYAN, "│ Rules/Prompt ████░░░░░░░░░░ ~1.4k (21%)   │"),
         (PURPLE, "│ Skill Descs  ██░░░░░░░░░░░░ ~0.6k ( 9%)   │"),
         (RED, "│ MCP Schemas  ██████████████ ~4.8k (70%)   │"),
+        (GREEN, "│ Enforcement: ACTIVE (ae_gate)             │"),
         (TEXT, "└───────────────────────────────────────────┘"),
         (MUTED, ""),
         (YELLOW, "Top Actionable Fixes:"),
-        (RED, "[HIGH] Switch MCP to --profile core (-2.8k/t)"),
+        (RED, "[HIGH] Use --no-mcp or --profile core (-4.2k)"),
         (YELLOW, "[WARN] Cache-buster UUID found in CLAUDE.md"),
         (MUTED, ""),
         (CYAN, "$ ae savings --statusline"),
         (GREEN, "ae: -142.3k tok (-86%, ~$0.43 saved / 7d)"),
     ]
 
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="960" height="422" viewBox="0 0 960 422" role="img" aria-label="ae audit session waste receipt and ae doctor context bloat analyzer">
-  <rect width="960" height="422" rx="14" fill="{BG}"/>
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="960" height="442" viewBox="0 0 960 442" role="img" aria-label="ae audit session waste receipt and ae doctor context bloat analyzer">
+  <rect width="960" height="442" rx="14" fill="{BG}"/>
 
   <!-- Left Panel: ae audit -->
-  <rect x="16" y="16" width="456" height="390" rx="10" fill="{PANEL_BG}" stroke="{BORDER}" stroke-width="1"/>
+  <rect x="16" y="16" width="456" height="410" rx="10" fill="{PANEL_BG}" stroke="{BORDER}" stroke-width="1"/>
   <circle cx="36" cy="36" r="5" fill="#ff5f56"/>
   <circle cx="52" cy="36" r="5" fill="#ffbd2e"/>
   <circle cx="68" cy="36" r="5" fill="#27c93f"/>
@@ -157,7 +158,7 @@ def render_audit_doctor_svg() -> str:
   {_render_lines(left_lines, 28, 80, 19)}
 
   <!-- Right Panel: ae doctor + savings -->
-  <rect x="488" y="16" width="456" height="390" rx="10" fill="{PANEL_BG}" stroke="{BORDER}" stroke-width="1"/>
+  <rect x="488" y="16" width="456" height="410" rx="10" fill="{PANEL_BG}" stroke="{BORDER}" stroke-width="1"/>
   <circle cx="508" cy="36" r="5" fill="#ff5f56"/>
   <circle cx="524" cy="36" r="5" fill="#ffbd2e"/>
   <circle cx="540" cy="36" r="5" fill="#27c93f"/>
