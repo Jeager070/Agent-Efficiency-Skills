@@ -18,6 +18,7 @@ from idx_db import (
     assert_not_symlink_artifact,
     build_project_map,
     db_open,
+    detect_local_toolchains,
     ensure_safe_artifact_dir,
     fts_delete_all_files,
     fts_delete_file,
@@ -342,6 +343,12 @@ def index(
             db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('repo_root', ?)", (str(repo),))
             db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('last_indexed_at', ?)", (time.strftime("%Y-%m-%dT%H:%M:%S%z"),))
             db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('total_tokens_est', ?)", (str(total_tokens),))
+            prev_tc_row = db.execute("SELECT value FROM meta WHERE key='toolchains_json'").fetchone()
+            prev_tc_json = prev_tc_row[0] if prev_tc_row and prev_tc_row[0] else "{}"
+            toolchains = detect_local_toolchains(repo)
+            tc_json = json.dumps(toolchains, sort_keys=True, ensure_ascii=False) if toolchains else "{}"
+            toolchains_changed = tc_json != prev_tc_json
+            db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('toolchains_json', ?)", (tc_json,))
             try:
                 r_hd = git_cmd(repo, ["rev-parse", "--short", "HEAD"])
                 if r_hd.returncode == 0 and r_hd.stdout.strip():
@@ -353,7 +360,7 @@ def index(
             map_path = idx_dir / "PROJECT_MAP.md"
             assert_not_symlink_artifact(map_path, repo)
             map_updated = False
-            if changed > 0 or removed or force or not map_path.exists() or map_budget_tokens is not None:
+            if changed > 0 or removed or force or toolchains_changed or not map_path.exists() or map_budget_tokens is not None:
                 map_text = build_project_map(repo, db, budget_tokens=eff_budget)
                 if not map_path.exists() or map_path.read_text(encoding="utf-8") != map_text:
                     atomic_write_text(map_path, map_text)
@@ -365,7 +372,7 @@ def index(
         finally:
             db.close()
 
-    return {
+    res: Dict[str, Any] = {
         "indexed": total_files, "symbols": total_symbols, "resolved_edges": total_edges,
         "resolved_calls": total_calls, "total_tokens_est": total_tokens, "changed": changed,
         "unchanged": unchanged, "removed": len(removed), "skipped": skipped,
@@ -374,6 +381,9 @@ def index(
         "fts5_enabled": has_fts, "git_excluded": git_excluded,
         "map_updated": map_updated, "map_path": str(map_path),
     }
+    if toolchains:
+        res["toolchains"] = toolchains
+    return res
 
 
 def run_watch(repo: Path, debounce: float = 0.5) -> None:

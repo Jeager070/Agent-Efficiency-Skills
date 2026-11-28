@@ -25,7 +25,9 @@ from _ae_core import (
 from state_render import (
     build_brief_dossier,
     cache_summary as _cache_summary,
+    format_toolchains_bullet as _format_toolchains_bullet,
     index_summary_for_files as _index_summary_for_files,
+    read_repo_toolchains as _read_repo_toolchains,
     render_all,
 )
 
@@ -404,6 +406,9 @@ def build_session_start(
         else "- Index: not built yet (run `ae index` or `ae resume`)"
     )
     parts.append(idx_line)
+    tc = idx_info.get("toolchains") or _read_repo_toolchains(repo_r)
+    if tc and "## Local Toolchains" not in brief.get("markdown", "") and "**Toolchains**:" not in brief.get("markdown", ""):
+        parts.append(_format_toolchains_bullet(tc))
 
     footer = '> **Skip repo re-exploration:** Use `ae search "<query>"`, `ae outline <path>`, or `ae slice path:Symbol` directly instead of `find`/`ls` or full-file reads.'
     used_so_far = estimate_tokens("\n\n".join(parts) + "\n\n" + footer)

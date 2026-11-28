@@ -1,6 +1,6 @@
 {
   "name": "agent-efficiency",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "Cut AI coding-agent token waste by 60–95%: local SQLite FTS5 symbol index & multi-slice, 80–95% test/build log compression with auto-sliced stacktraces, session checkpoints, context doctor, and IDE transcript waste audit.",
   "author": {
     "name": "Jeager070"

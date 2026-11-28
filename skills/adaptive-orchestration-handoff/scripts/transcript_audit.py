@@ -317,6 +317,40 @@ def _parse_read_args(args_s: str) -> List[Tuple[str, bool, str, Optional[int]]]:
     return results
 
 
+def _parse_line_interval(rng: str, is_full: bool) -> Optional[Tuple[int, int]]:
+    if is_full or rng == "full":
+        return (1, 10**9)
+    m = re.fullmatch(r"(\d+)-(\d+)", rng.strip())
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        return (min(a, b), max(a, b))
+    m_end = re.fullmatch(r"(\d+)-end", rng.strip())
+    if m_end:
+        return (int(m_end.group(1)), 10**9)
+    return None
+
+
+def _overlap_line_count(interval: Tuple[int, int], seen: Sequence[Tuple[int, int]]) -> int:
+    s, e = interval
+    if not seen or e < s:
+        return 0
+    intervals = sorted(seen)
+    merged: List[List[int]] = []
+    for a, b in intervals:
+        if not merged or a > merged[-1][1] + 1:
+            merged.append([a, b])
+        else:
+            if b > merged[-1][1]:
+                merged[-1][1] = b
+    overlap = 0
+    for a, b in merged:
+        lo = max(s, a)
+        hi = min(e, b)
+        if hi >= lo:
+            overlap += hi - lo + 1
+    return overlap
+
+
 def _fallback_read_tokens(fp: str, is_full: bool, span: Optional[int]) -> int:
     """When compact transcripts elide read_file bodies, estimate tokens safely from local file stat (read-only)."""
     if span is not None:
@@ -400,6 +434,7 @@ def analyze_transcript(path: Path, source: str = "custom") -> Dict[str, Any]:
     heavy_calls.sort(key=lambda x: -x["tokens_est"])
 
     repeated_reads: List[Dict[str, Any]] = []
+    chunked_reads: List[Dict[str, Any]] = []
     for fp, evs in read_events.items():
         for e in evs:
             if e["tokens_est"] == 0:
@@ -407,22 +442,58 @@ def analyze_transcript(path: Path, source: str = "custom") -> Dict[str, Any]:
         if len(evs) >= 2:
             full_cnt = sum(1 for e in evs if e["is_full"])
             tot_r_tok = sum(e["tokens_est"] for e in evs)
-            # Every read beyond the first is duplicate read cost (especially repeated full-file reads)
-            wasted_tok = sum(e["tokens_est"] for e in evs[1:])
-            repeated_reads.append({
-                "path": fp,
-                "reads": len(evs),
-                "full_reads": full_cnt,
-                "ranges": [e["range"] for e in evs[:8]],
-                "total_read_tokens_est": tot_r_tok,
-                "wasted_tokens_est": wasted_tok,
-            })
+            seen_intervals: List[Tuple[int, int]] = []
+            first_iv = _parse_line_interval(evs[0]["range"], evs[0]["is_full"])
+            if first_iv is not None:
+                seen_intervals.append(first_iv)
+            wasted_tok = 0
+            overlap_reads = 0
+            for e in evs[1:]:
+                iv = _parse_line_interval(e["range"], e["is_full"])
+                if e["is_full"] or any(si == (1, 10**9) for si in seen_intervals):
+                    wasted_tok += e["tokens_est"]
+                    overlap_reads += 1
+                elif iv is not None and iv[1] < 10**9:
+                    span_lines = max(1, iv[1] - iv[0] + 1)
+                    ov = _overlap_line_count(iv, seen_intervals)
+                    if ov > 0:
+                        wasted_tok += int(round(e["tokens_est"] * (min(ov, span_lines) / span_lines)))
+                        overlap_reads += 1
+                elif iv is not None:
+                    # Open-ended `start-end`: overlaps only if an earlier read reached >= iv[0]
+                    if any(sb >= iv[0] for _sa, sb in seen_intervals):
+                        wasted_tok += e["tokens_est"]
+                        overlap_reads += 1
+                else:
+                    wasted_tok += e["tokens_est"]
+                    overlap_reads += 1
+                if iv is not None:
+                    seen_intervals.append(iv)
+
+            if overlap_reads > 0 or full_cnt >= 2 or wasted_tok > 0:
+                repeated_reads.append({
+                    "path": fp,
+                    "reads": len(evs),
+                    "full_reads": full_cnt,
+                    "overlap_reads": overlap_reads,
+                    "ranges": [e["range"] for e in evs[:8]],
+                    "total_read_tokens_est": tot_r_tok,
+                    "wasted_tokens_est": wasted_tok,
+                })
+            else:
+                chunked_reads.append({
+                    "path": fp,
+                    "reads": len(evs),
+                    "ranges": [e["range"] for e in evs[:8]],
+                    "total_read_tokens_est": tot_r_tok,
+                })
     repeated_reads.sort(key=lambda x: (-x["wasted_tokens_est"], -x["full_reads"], -x["reads"], x["path"]))
     repeat_read_waste_tok = sum(r["wasted_tokens_est"] for r in repeated_reads)
     repeated_full_reads_extra = sum(max(0, r["full_reads"] - 1) for r in repeated_reads)
     unique_files_read = len(read_events)
     total_read_calls = sum(len(evs) for evs in read_events.values())
     repeated_files_count = len(repeated_reads)
+    chunked_files_count = len(chunked_reads)
 
     top_tools = [
         {"tool": t, "calls": tool_calls[t], "tokens_est": tok}
@@ -503,6 +574,7 @@ def analyze_transcript(path: Path, source: str = "custom") -> Dict[str, Any]:
         "unique_files_read": unique_files_read,
         "total_read_calls": total_read_calls,
         "repeated_files_count": repeated_files_count,
+        "chunked_files_count": chunked_files_count,
         "repeat_read_waste_tokens_est": repeat_read_waste_tok,
         "repeated_full_reads_extra": repeated_full_reads_extra,
         "api_usage_found": api_calls > 0,
@@ -524,6 +596,7 @@ def analyze_transcript(path: Path, source: str = "custom") -> Dict[str, Any]:
         "top_tools": top_tools,
         "top_heavy_calls": heavy_calls[:8],
         "repeated_file_reads": repeated_reads[:10],
+        "chunked_file_reads": chunked_reads[:10],
         "recommendations": recommendations,
     }
 
@@ -628,6 +701,7 @@ def audit_sessions(
     tot_unique_reads = sum(int(s.get("unique_files_read", 0)) for s in sessions)
     tot_read_calls = sum(int(s.get("total_read_calls", 0)) for s in sessions)
     tot_rep_files = sum(int(s.get("repeated_files_count", 0)) for s in sessions)
+    tot_chunked_files = sum(int(s.get("chunked_files_count", 0)) for s in sessions)
     overall_hit = round((tot_api_cached / tot_api_in) * 100.0, 2) if tot_api_in > 0 else None
 
     schema_warnings = [s["schema_warning"] for s in sessions if s.get("schema_warning")]
@@ -677,6 +751,7 @@ def audit_sessions(
             "unique_files_read": tot_unique_reads,
             "total_read_calls": tot_read_calls,
             "repeated_files_count": tot_rep_files,
+            "chunked_files_count": tot_chunked_files,
             "repeat_read_waste_tokens_est": tot_rep_waste,
             "repeated_full_reads_extra": tot_rep_full,
             "long_sessions_count": len(long_sessions),
@@ -703,9 +778,10 @@ def format_compact_audit(report: Dict[str, Any]) -> str:
         lines.append(f"- Verified API tokens (cumulative across turns): in={t['api_input_tokens']:,} | cache_read={t['api_cache_read_tokens']:,} ({t['overall_cache_hit_rate_pct']}%) | out={t['api_output_tokens']:,}")
     sav_note = f" (cache saved ~${t['est_cache_savings_usd']:.4f} vs ${t['est_cost_without_cache_usd']:.4f})" if t["est_cache_savings_usd"] > 0 else ""
     lines.append(f"- Est. cost: ~${t['est_cost_usd']:.4f}{sav_note}")
+    chunk_note = f", {t['chunked_files_count']} disjoint chunked" if t.get("chunked_files_count", 0) > 0 else ""
     lines.append(
         f"- Tool outputs (raw, pre-replay): reads=~{t.get('read_output_tokens_est', 0):,} tok "
-        f"({t.get('unique_files_read', 0)} unique files, {t.get('total_read_calls', 0)} total calls, {t.get('repeated_files_count', 0)} repeated) | "
+        f"({t.get('unique_files_read', 0)} unique files, {t.get('total_read_calls', 0)} total calls, {t.get('repeated_files_count', 0)} repeated{chunk_note}) | "
         f"shell=~{t.get('shell_output_tokens_est', 0):,} tok"
     )
     if t["repeat_read_waste_tokens_est"] > 0 or t["repeated_full_reads_extra"] > 0:

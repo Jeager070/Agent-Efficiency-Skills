@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from _ae_core import atomic_write_text, estimate_tokens, is_within, sources_fresh
+from _ae_core import atomic_write_text, estimate_tokens, is_within, sanitize_inline, sources_fresh
 
 
 def index_summary_for_files(repo: Path, files: Sequence[str]) -> Dict[str, Any]:
@@ -25,10 +26,59 @@ def index_summary_for_files(repo: Path, files: Sequence[str]) -> Dict[str, Any]:
             rows = db.execute("SELECT name, line, end_line FROM symbols WHERE path=? ORDER BY line LIMIT 8", (rel,)).fetchall()
             if rows:
                 file_syms[rel] = [f"{r[0]}:L{r[1]}-{r[2]}" for r in rows]
+        toolchains: Dict[str, Any] = {}
+        try:
+            tc_row = db.execute("SELECT value FROM meta WHERE key='toolchains_json'").fetchone()
+            if tc_row and tc_row[0]:
+                parsed_tc = json.loads(tc_row[0])
+                if isinstance(parsed_tc, dict) and parsed_tc:
+                    toolchains = parsed_tc
+        except Exception:
+            toolchains = {}
         db.close()
-        return {"indexed": True, "indexed_files": fc, "symbols": sc, "touched_file_symbols": file_syms}
+        out: Dict[str, Any] = {"indexed": True, "indexed_files": fc, "symbols": sc, "touched_file_symbols": file_syms}
+        if toolchains:
+            out["toolchains"] = toolchains
+        return out
     except Exception:
         return {"indexed": False}
+
+
+def read_repo_toolchains(repo: Path) -> Dict[str, Any]:
+    """Read cached toolchain paths from index DB, falling back safely to live detection."""
+    idx_info = index_summary_for_files(repo, [])
+    if idx_info.get("indexed"):
+        tc = idx_info.get("toolchains")
+        if isinstance(tc, dict) and tc:
+            return tc
+    try:
+        ctx_scripts = Path(__file__).resolve().parents[2] / "local-context-index" / "scripts"
+        if ctx_scripts.is_dir():
+            if str(ctx_scripts) not in sys.path:
+                sys.path.insert(0, str(ctx_scripts))
+            import idx_db  # type: ignore[import-not-found]
+            return idx_db.detect_local_toolchains(repo)
+    except Exception:
+        pass
+    return {}
+
+
+def format_toolchains_bullet(tc: Dict[str, Any]) -> str:
+    """Format captured toolchains as a single compact bullet under ~400 chars."""
+    if not tc:
+        return ""
+    segs: List[str] = []
+    bdirs = tc.get("build_dirs") or []
+    if bdirs:
+        segs.append("build_dirs=" + ",".join(f"`{sanitize_inline(str(d))}`" for d in bdirs[:4]))
+    for k in ("cmake", "ctest", "ninja", "make", "cc", "cxx", "ndk", "sdk", "vulkan_sdk", "cmake_dir", "toolchain_file", "python", "generator", "build_type"):
+        v = tc.get(k)
+        if isinstance(v, str) and v:
+            segs.append(f"{k}=`{sanitize_inline(v)}`")
+    line = "- **Toolchains**: " + " | ".join(segs)
+    if len(line) > 400:
+        line = line[:397].rstrip(" |") + "…"
+    return line
 
 
 def cache_summary(repo: Path, state_dir: Path) -> Optional[Dict[str, Any]]:
@@ -283,6 +333,9 @@ def build_brief_dossier(
         if cands:
             cands.sort(key=lambda x: x.get("updated_at", ""), reverse=True)
             tid = cands[0]["id"]
+    tc = read_repo_toolchains(repo)
+    tc_bullet = format_toolchains_bullet(tc) if tc else ""
+
     if not tid or tid not in st["tasks"]:
         cp = st.get("last_checkpoint")
         if cp:
@@ -299,9 +352,18 @@ def build_brief_dossier(
             if cp.get("last_check"):
                 lc = cp["last_check"]
                 cp_lines.append(f"\n- **Last Check**: `{lc['cmd']}` -> exit `{lc['exit_code']}`")
+            if tc_bullet:
+                cp_lines.append(tc_bullet)
             md_cp = "\n".join(cp_lines).rstrip() + "\n"
-            return {"has_task": False, "has_checkpoint": True, "tokens_est": estimate_tokens(md_cp), "markdown": md_cp}
-        return {"has_task": False, "has_checkpoint": False, "markdown": "# Agent Brief\n\nNo active or handed-off task found.\n"}
+            res_cp: Dict[str, Any] = {"has_task": False, "has_checkpoint": True, "tokens_est": estimate_tokens(md_cp), "markdown": md_cp}
+            if tc:
+                res_cp["toolchains"] = tc
+            return res_cp
+        res_empty: Dict[str, Any] = {"has_task": False, "has_checkpoint": False, "markdown": "# Agent Brief\n\nNo active or handed-off task found.\n"}
+        if tc_bullet:
+            res_empty["markdown"] = f"# Agent Brief\n\nNo active or handed-off task found.\n\n{tc_bullet}\n"
+            res_empty["toolchains"] = tc
+        return res_empty
 
     t = st["tasks"][tid]
     last_handoff: Optional[Dict[str, Any]] = None
@@ -377,6 +439,8 @@ def build_brief_dossier(
         add_sec(1, ["## Open Blockers", *[f"- `{b['id']}`: {b['description']}" for b in open_b]])
     if last_handoff and last_handoff.get("entry_points"):
         add_sec(2, ["## Exact Entry Points (Slice These First)", *[f"- `{ep}`" for ep in last_handoff["entry_points"]]])
+    if tc_bullet:
+        add_sec(2, ["## Local Toolchains", tc_bullet])
     if last_handoff and last_handoff.get("summary"):
         add_sec(3, ["## Handoff Summary", last_handoff["summary"]])
     if rel_decs:
@@ -418,7 +482,7 @@ def build_brief_dossier(
         if estimate_tokens(md_text) > max_tokens:
             md_text = md_text[: max(120, max_tokens * 4 - 36)] + "\n... [brief capped to max_tokens]\n"
 
-    return {
+    out_brief: Dict[str, Any] = {
         "has_task": True, "task_id": tid, "status": t["status"],
         "model_tier": t["model_tier"], "model_alias": t["model_alias"],
         "human_approval_required": bool(t.get("human_approval_required", False) or t["model_tier"] == "critical"),
@@ -426,3 +490,6 @@ def build_brief_dossier(
         "unchanged_inspected_count": len(unchanged), "failed_approaches_count": len(failed),
         "tokens_est": estimate_tokens(md_text), "markdown": md_text,
     }
+    if tc:
+        out_brief["toolchains"] = tc
+    return out_brief

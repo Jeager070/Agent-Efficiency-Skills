@@ -103,6 +103,148 @@ def _collapse_template_notes(lines: Sequence[str], *, keep_head: int = 2) -> Lis
     return out
 
 
+def _is_unified_diff(lines: Sequence[str]) -> bool:
+    has_diff_git = any(ln.startswith("diff --git ") for ln in lines[:200])
+    if has_diff_git:
+        return True
+    has_minus = any(ln.startswith("--- ") for ln in lines[:100])
+    has_plus = any(ln.startswith("+++ ") for ln in lines[:100])
+    has_hunk = any(re.match(r"^@@\s+-\d+", ln) for ln in lines[:200])
+    return has_minus and has_plus and has_hunk
+
+
+def _compress_unified_diff(
+    lines: Sequence[str],
+    raw_tok: int,
+    budget_tokens: int,
+    *,
+    verbose: bool = False,
+) -> Tuple[str, Dict[str, Any]]:
+    """Compress large unified diffs while preserving changed filenames and +/- hunks."""
+    mode = "diff_verbose" if verbose else "diff_focused"
+    ctx_keep = 2 if verbose else 1
+
+    # Pass 1: collect per-file +/- stats
+    files_order: List[str] = []
+    file_stats: Dict[str, List[int]] = {}
+    cur_file = "(diff)"
+    for ln in lines:
+        if ln.startswith("diff --git "):
+            parts = ln.split(" b/", 1)
+            cur_file = parts[1].strip() if len(parts) == 2 else ln[11:].strip()
+            if cur_file not in file_stats:
+                files_order.append(cur_file)
+                file_stats[cur_file] = [0, 0]
+        elif ln.startswith("+++ "):
+            cand = ln[4:].strip()
+            if cand.startswith("b/"):
+                cand = cand[2:]
+            if cand and cand != "/dev/null" and cur_file == "(diff)":
+                cur_file = cand
+                if cur_file not in file_stats:
+                    files_order.append(cur_file)
+                    file_stats[cur_file] = [0, 0]
+        elif ln.startswith("+") and not ln.startswith("+++ "):
+            if cur_file not in file_stats:
+                files_order.append(cur_file)
+                file_stats[cur_file] = [0, 0]
+            file_stats[cur_file][0] += 1
+        elif ln.startswith("-") and not ln.startswith("--- "):
+            if cur_file not in file_stats:
+                files_order.append(cur_file)
+                file_stats[cur_file] = [0, 0]
+            file_stats[cur_file][1] += 1
+
+    summary_block: List[str] = []
+    if files_order:
+        summary_block.append(f"# Diff files ({len(files_order)}):")
+        for fp in files_order[:25]:
+            adds, dels = file_stats[fp]
+            summary_block.append(f"- {fp} (+{adds}/-{dels})")
+        if len(files_order) > 25:
+            summary_block.append(f"... +{len(files_order) - 25} more files")
+
+    # Pass 2: select diff headers, +/- lines, and tight context around changes
+    n = len(lines)
+    keep = [False] * n
+    is_change = [False] * n
+    for i, ln in enumerate(lines):
+        if ln.startswith(("diff --git ", "--- ", "+++ ", "@@ ", "index ", "new file ", "deleted file ", "rename from ", "rename to ")):
+            keep[i] = True
+        elif (ln.startswith("+") and not ln.startswith("+++ ")) or (ln.startswith("-") and not ln.startswith("--- ")):
+            is_change[i] = True
+            keep[i] = True
+
+    for i, ch in enumerate(is_change):
+        if ch:
+            for k in range(max(0, i - ctx_keep), min(n, i + ctx_keep + 1)):
+                if not lines[k].startswith("diff --git "):
+                    keep[k] = True
+
+    hunk_lines: List[str] = []
+    omitted_run = 0
+    for i, ln in enumerate(lines):
+        if keep[i]:
+            if omitted_run > 0:
+                hunk_lines.append(f"... [{omitted_run} unchanged lines omitted]")
+                omitted_run = 0
+            hunk_lines.append(ln)
+        else:
+            omitted_run += 1
+    if omitted_run > 0:
+        hunk_lines.append(f"... [{omitted_run} unchanged lines omitted]")
+
+    header = f"[compressed {len(lines)} diff lines (~{raw_tok:,} tok) -> budget {budget_tokens} tok | mode={mode}]"
+    trunc_notice = "... [diff truncated to budget; use ae_diff_pack / `ae diff-pack` for symbol-aware diffs or slice specific files]"
+    reserve = estimate_tokens(header + "\n" + trunc_notice + "\n")
+    body_budget = max(40, budget_tokens - reserve)
+
+    # Cap summary to <= 35% of body_budget so hunks also fit
+    summary_cap = max(30, int(body_budget * 0.35))
+    kept_summary: List[str] = []
+    sum_acc = 0
+    for sln in summary_block:
+        slt = estimate_tokens(sln + "\n")
+        if kept_summary and sum_acc + slt > summary_cap:
+            kept_summary.append("... [file list capped]")
+            break
+        kept_summary.append(sln)
+        sum_acc += slt
+
+    hunk_avail = max(20, body_budget - sum_acc - 4)
+    kept_hunks: List[str] = []
+    h_acc = 0
+    truncated = False
+    for hln in hunk_lines:
+        hlt = estimate_tokens(hln + "\n")
+        if kept_hunks and h_acc + hlt > hunk_avail:
+            truncated = True
+            break
+        kept_hunks.append(hln)
+        h_acc += hlt
+
+    parts = [header]
+    if kept_summary:
+        parts.append("\n".join(kept_summary))
+    if kept_hunks:
+        parts.append("\n".join(kept_hunks))
+    if truncated:
+        parts.append(trunc_notice)
+    compact = "\n".join(p for p in parts if p).strip()
+    ctok = estimate_tokens(compact)
+    savings = round(max(0.0, (1.0 - ctok / max(1, raw_tok)) * 100), 1)
+    return compact, {
+        "raw_tokens_est": raw_tok,
+        "compact_tokens_est": ctok,
+        "token_savings_pct": savings,
+        "mode": mode,
+        "truncated": truncated,
+        "warnings_detected": 0,
+        "warnings_included": 0,
+        "warnings_omitted": 0,
+    }
+
+
 def compress_command_output(
     raw_text: str,
     exit_code: int,
@@ -137,6 +279,9 @@ def compress_command_output(
             "token_savings_pct": round(max(0.0, (1.0 - ctok / max(1, raw_tok)) * 100), 1),
             "mode": "passthrough", "warnings_detected": 0, "warnings_included": 0, "warnings_omitted": 0,
         }
+
+    if exit_code == 0 and _is_unified_diff(lines):
+        return _compress_unified_diff(lines, raw_tok, budget_tokens, verbose=verbose)
 
     repo_str = str(repo.resolve()) if repo else ""
     summary_lines: List[str] = []
@@ -366,7 +511,7 @@ def run_compact(
 
     eff_budget = max(budget_tokens, 1600) if verbose and budget_tokens == 800 else (budget_tokens if verbose else min(budget_tokens, _DEFAULT_MAX_BUDGET_TOKENS))
     compact_txt, stats = compress_command_output(raw_out, exit_code, budget_tokens=eff_budget, repo=repo_r, verbose=verbose)
-    if exit_code == 0 and (stats.get("truncated") or str(stats.get("mode", "")).startswith("success_summary")) and re.search(r"\bgit\s+(?:diff|show)\b", cmd_display):
+    if exit_code == 0 and (stats.get("truncated") or str(stats.get("mode", "")).startswith("success_summary")) and re.search(r"\bgit\s+(?:diff|show)\b", cmd_display) and "ae_diff_pack" not in compact_txt:
         compact_txt = compact_txt.rstrip() + "\n[Tip: use ae_diff_pack / `ae diff-pack` for budgeted diffs instead of reading full_log]"
     log_rel = _archive_full_log(repo_r, cmd_display, exit_code, raw_out) if archive_log else None
 

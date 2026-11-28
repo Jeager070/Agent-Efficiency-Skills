@@ -35,7 +35,7 @@ import prompt_cache  # noqa: E402
 import route_task  # noqa: E402
 
 SERVER_NAME = "agent-efficiency"
-SERVER_VERSION = "2.2.0"
+SERVER_VERSION = "2.2.1"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
 
@@ -79,6 +79,14 @@ if _ACTIVE_PROFILE not in TOOL_PROFILES:
 _ACTIVE_OUTPUT_FORMAT = os.getenv("AGENT_EFFICIENCY_MCP_FORMAT", "json").strip().lower() or "json"
 if _ACTIVE_OUTPUT_FORMAT not in ("json", "compact"):
     _ACTIVE_OUTPUT_FORMAT = "json"
+DEFAULT_MAX_OUTPUT_CHARS = 3400
+_ACTIVE_MAX_OUTPUT_CHARS = DEFAULT_MAX_OUTPUT_CHARS
+try:
+    _env_mc = os.getenv("AGENT_EFFICIENCY_MCP_MAX_CHARS", "").strip()
+    if _env_mc:
+        _ACTIVE_MAX_OUTPUT_CHARS = max(0, int(_env_mc))
+except ValueError:
+    _ACTIVE_MAX_OUTPUT_CHARS = DEFAULT_MAX_OUTPUT_CHARS
 
 
 def get_tools(profile: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -183,16 +191,22 @@ def _call_tool(name: str, args: Dict[str, Any]) -> Any:
             path_prefix=args.get("path_prefix"),
         )
     if name == "ae_search":
-        return context_index.search(Path(args["repo"]), args["query"], limit=int(args.get("limit", 8)), lang=args.get("lang"), path_prefix=args.get("path_prefix"), max_tokens=args.get("max_tokens"))
+        eff_max_tok = args.get("max_tokens")
+        if eff_max_tok is None and _ACTIVE_OUTPUT_FORMAT == "compact":
+            eff_max_tok = 750
+        return context_index.search(Path(args["repo"]), args["query"], limit=int(args.get("limit", 8)), lang=args.get("lang"), path_prefix=args.get("path_prefix"), max_tokens=eff_max_tok)
     if name == "ae_symbols":
         return context_index.list_symbols(Path(args["repo"]), args.get("pattern", ""), path_filter=args.get("path"), kind_filter=args.get("kind"), limit=int(args.get("limit", 30)))
     if name == "ae_outline":
         return context_index.file_outline(Path(args["repo"]), args["path"])
     if name == "ae_slice":
         wh = bool(args.get("with_header", False))
+        eff_max_tok = args.get("max_tokens")
+        if eff_max_tok is None and _ACTIVE_OUTPUT_FORMAT == "compact":
+            eff_max_tok = 800
         if args.get("targets"):
-            return context_index.slice_many(Path(args["repo"]), args["targets"], context=int(args.get("context", 2)), max_tokens=args.get("max_tokens"), with_header=wh)
-        return context_index.slice_file(Path(args["repo"]), args["path"], start=args.get("start"), end=args.get("end"), symbol=args.get("symbol"), context=int(args.get("context", 2)), max_tokens=args.get("max_tokens"), with_header=wh)
+            return context_index.slice_many(Path(args["repo"]), args["targets"], context=int(args.get("context", 2)), max_tokens=eff_max_tok, with_header=wh)
+        return context_index.slice_file(Path(args["repo"]), args["path"], start=args.get("start"), end=args.get("end"), symbol=args.get("symbol"), context=int(args.get("context", 2)), max_tokens=eff_max_tok, with_header=wh)
     if name == "ae_deps":
         return context_index.file_deps(Path(args["repo"]), args["path"], depth=int(args.get("depth", 1)))
     if name == "ae_refs":
@@ -392,38 +406,50 @@ def _call_tool(name: str, args: Dict[str, Any]) -> Any:
     raise KeyError(f"Unknown tool: {name}")
 
 
-def _format_tool_output(tname: str, result: Any, output_format: Optional[str] = None) -> str:
+def _cap_compact_output(text: str, max_chars: int) -> str:
+    if max_chars <= 0 or len(text) <= max_chars:
+        return text
+    notice = f"\n... [capped at {max_chars} chars to prevent IDE truncation; narrow targets/query or pass smaller max_tokens]"
+    cut = max(80, max_chars - len(notice))
+    nl = text.rfind("\n", 0, cut)
+    clipped = text[:nl] if nl >= int(cut * 0.6) else text[:cut]
+    return clipped.rstrip() + notice
+
+
+def _format_tool_output(tname: str, result: Any, output_format: Optional[str] = None, max_chars: Optional[int] = None) -> str:
     fmt = (output_format or _ACTIVE_OUTPUT_FORMAT or "json").strip().lower()
+    eff_cap = _ACTIVE_MAX_OUTPUT_CHARS if max_chars is None else int(max_chars)
     if fmt == "compact" and isinstance(result, dict):
         if tname == "ae_inspect":
-            return context_index._format_compact_inspect(result)
+            return _cap_compact_output(context_index._format_compact_inspect(result), eff_cap)
         if tname == "ae_slice":
             if "slices" in result:
-                return context_index._format_compact_multi_slice(result)
+                return _cap_compact_output(context_index._format_compact_multi_slice(result), eff_cap)
             stale = " [STALE]" if result.get("index_stale") else ""
-            return f"# {result['path']} L{result['start_line']}-{result['end_line']}/{result['total_lines']} (~{result['slice_tokens_est']} tok, -{result['token_savings_pct']}%){stale}\n{result['text']}"
+            out = f"# {result['path']} L{result['start_line']}-{result['end_line']}/{result['total_lines']} (~{result['slice_tokens_est']} tok, -{result['token_savings_pct']}%){stale}\n{result['text']}"
+            return _cap_compact_output(out, eff_cap)
         if tname == "ae_diff_pack":
-            return context_index._format_compact_diff_pack(result)
+            return _cap_compact_output(context_index._format_compact_diff_pack(result), eff_cap)
         if tname == "ae_tests_for":
-            return context_index._format_compact_tests_for(result)
+            return _cap_compact_output(context_index._format_compact_tests_for(result), eff_cap)
         if tname == "ae_run_compact":
             log_note = f" | full_log={result['full_log']}" if result.get("full_log") else ""
             hdr = f"$ {result['cmd']} -> exit {result['exit_code']} ({result['duration_ms']}ms, ~{result['raw_tokens_est']} -> ~{result['compact_tokens_est']} tok, -{result['token_savings_pct']}%){log_note}"
             parts = [hdr, result.get("output", "")]
             if result.get("trace_slices_md"):
                 parts.append(result["trace_slices_md"])
-            return "\n".join(p for p in parts if p)
+            return _cap_compact_output("\n".join(p for p in parts if p), eff_cap)
         if tname == "ae_brief" and result.get("brief_markdown"):
-            return str(result["brief_markdown"])
+            return _cap_compact_output(str(result["brief_markdown"]), eff_cap)
         if tname == "ae_map" and result.get("map"):
-            return str(result["map"])
+            return _cap_compact_output(str(result["map"]), eff_cap)
         if tname == "ae_outline":
             lines = [f"{result['path']} ({result['lines']}L, ~{result['full_file_tokens_est']} tok -> ~{result['outline_tokens_est']} tok, -{result['token_savings_pct']}%)"]
             for s in result.get("symbols", []):
                 lines.append(f"  L{s['lines']} [{s['kind']}] {s['signature']}")
-            return "\n".join(lines)
+            return _cap_compact_output("\n".join(lines), eff_cap)
     if fmt == "compact" and tname == "ae_search" and isinstance(result, list):
-        return context_index._format_compact_search(result)
+        return _cap_compact_output(context_index._format_compact_search(result), eff_cap)
     return json.dumps(result, separators=(",", ":"), ensure_ascii=False)
 
 
@@ -531,8 +557,8 @@ def serve_stdio() -> int:
             _write_message(stdout, resp, framing)
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    global _ACTIVE_PROFILE, _ACTIVE_OUTPUT_FORMAT
+def main(argv: Optional[List[str]]=None) -> int:
+    global _ACTIVE_PROFILE, _ACTIVE_OUTPUT_FORMAT, _ACTIVE_MAX_OUTPUT_CHARS
     ap = argparse.ArgumentParser(description="AgentEfficiency zero-dependency MCP JSON-RPC stdio server.")
     ap.add_argument(
         "--profile",
@@ -545,6 +571,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         choices=["json", "compact"],
         default=None,
         help="Tool response format: 'json' (minified JSON, default) or 'compact' (token-saving text)",
+    )
+    ap.add_argument(
+        "--max-output-chars",
+        type=int,
+        default=None,
+        help="Soft char cap for compact MCP tool output to avoid IDE truncation (default 3400; 0 disables)",
     )
     ap.add_argument("--list-tools", action="store_true", help="Print exposed MCP tools as JSON and exit")
     args = ap.parse_args(argv)
@@ -560,6 +592,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         env_fmt = os.getenv("AGENT_EFFICIENCY_MCP_FORMAT", "").strip().lower()
         if env_fmt in ("json", "compact"):
             _ACTIVE_OUTPUT_FORMAT = env_fmt
+    if args.max_output_chars is not None:
+        _ACTIVE_MAX_OUTPUT_CHARS = max(0, int(args.max_output_chars))
+    else:
+        try:
+            env_mc = os.getenv("AGENT_EFFICIENCY_MCP_MAX_CHARS", "").strip()
+            if env_mc:
+                _ACTIVE_MAX_OUTPUT_CHARS = max(0, int(env_mc))
+        except ValueError:
+            pass
     active_tools = get_tools(_ACTIVE_PROFILE)
     if args.list_tools:
         schema_tok_est = max(1, (len(json.dumps(active_tools, separators=(",", ":"))) + 3) // 4)

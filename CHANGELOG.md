@@ -2,6 +2,14 @@
 
 All notable changes to **AgentEfficiency Skills (`ae`)** are documented in this file.
 
+## [2.2.1] - 2026-11-28
+
+### Fixed & Improved
+- **Diff-aware log compression (`compact_run.py`):** `ae run` / `ae_run_compact` now detects unified diffs (`git diff` / `git show`) on exit `0` and uses a dedicated `diff_focused` / `diff_verbose` compressor that preserves changed file stats (`+A/-D`) and `@@` / `+` / `-` hunks within token budget instead of collapsing to the final 8 lines.
+- **Local toolchain capture (`idx_db.py`, `idx_indexer.py`, `state_render.py`, `state_store.py`):** `ae index` captures allowlisted, non-secret local paths from `CMakeCache.txt` (`cmake`, `ctest`, `ninja`/`make`, `cc`, `cxx`, `ndk`, `vulkan_sdk`, `python`), `local.properties` (`sdk`, `ndk`, `cmake_dir`), and repo `.venv`, surfacing them concisely in `PROJECT_MAP.md` (`## Local Toolchains`), `ae status`, `ae brief`, and `ae resume`.
+- **IDE-truncation cap for compact MCP outputs (`mcp/server.py`):** Adds `--max-output-chars` (default `3400`, `0` disables; env `AGENT_EFFICIENCY_MCP_MAX_CHARS`) and default compact `max_tokens` (`ae_slice=800`, `ae_search=750`) so Antigravity does not spill compact MCP responses into `output.txt`, while keeping `--output-format json` strictly unclipped.
+- **Disjoint range-overlap accounting (`transcript_audit.py`):** Sequential non-overlapping line-range reads (e.g., `1-800`, `801-1600`, `1601-1882`) are tracked as `chunked_files_count` instead of repeat-read waste; partial line overlaps are weighted proportionally.
+
 ## [2.2.0] - 2026-11-28
 
 ### Added & Improved

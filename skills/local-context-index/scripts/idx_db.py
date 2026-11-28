@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -10,7 +11,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from _ae_core import estimate_tokens, is_within, normalize_rel_path, sanitize_inline
+from _ae_core import estimate_tokens, is_within, normalize_rel_path, redact_secrets, sanitize_inline
 from idx_ignore import (
     DEFAULT_MAP_BUDGET_TOKENS,
     ENTRYPOINT_NAMES,
@@ -273,6 +274,184 @@ def db_open(repo: Path, read_only: bool = False) -> Tuple[sqlite3.Connection, bo
         return _init_writable()
 
 
+_CMAKE_ALLOWLIST: Dict[str, str] = {
+    "CMAKE_COMMAND": "cmake",
+    "CMAKE_CTEST_COMMAND": "ctest",
+    "CMAKE_MAKE_PROGRAM": "make",
+    "CMAKE_C_COMPILER": "cc",
+    "CMAKE_CXX_COMPILER": "cxx",
+    "CMAKE_TOOLCHAIN_FILE": "toolchain_file",
+    "ANDROID_NDK": "ndk",
+    "CMAKE_ANDROID_NDK": "ndk",
+    "VULKAN_SDK": "vulkan_sdk",
+    "Python3_EXECUTABLE": "python",
+    "PYTHON_EXECUTABLE": "python",
+    "CMAKE_GENERATOR": "generator",
+    "CMAKE_BUILD_TYPE": "build_type",
+}
+_LOCAL_PROPS_ALLOWLIST: Dict[str, str] = {
+    "sdk.dir": "sdk",
+    "ndk.dir": "ndk",
+    "cmake.dir": "cmake_dir",
+}
+_CMAKE_CACHE_LINE_RE = re.compile(r"^([A-Za-z0-9_]+):[A-Za-z]+=(.+)$")
+_BUILD_DIR_PREFIXES = ("build", "out", "cmake-build")
+_TOOLCHAIN_KEY_ORDER = (
+    "cmake", "ctest", "ninja", "make", "cc", "cxx",
+    "ndk", "sdk", "vulkan_sdk", "cmake_dir", "toolchain_file",
+    "python", "generator", "build_type",
+)
+
+
+def _is_build_dir_name(name: str) -> bool:
+    low = name.lower()
+    return any(low == p or low.startswith(p + "-") or low.startswith(p + "_") or low.startswith(p) for p in _BUILD_DIR_PREFIXES)
+
+
+def _unescape_java_prop(val: str) -> str:
+    return val.replace(r"\:", ":").replace(r"\\", "\\").replace(r"\=", "=").strip()
+
+
+def detect_local_toolchains(repo: Path) -> Dict[str, Any]:
+    """Capture allowlisted, non-secret local toolchain/build paths from CMakeCache.txt, local.properties, and repo venvs."""
+    repo_r = repo.resolve()
+    tools: Dict[str, str] = {}
+    build_dirs: List[str] = []
+
+    # 1) CMakeCache.txt inside top-level and 1-level-nested build/out/cmake-build directories
+    cache_candidates: List[Path] = []
+    try:
+        top_entries = sorted(repo_r.iterdir(), key=lambda p: p.name)
+    except OSError:
+        top_entries = []
+    for entry in top_entries:
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        if _is_build_dir_name(entry.name):
+            c = entry / "CMakeCache.txt"
+            if c.is_file() and not c.is_symlink():
+                cache_candidates.append(c)
+        if not entry.name.startswith("."):
+            try:
+                sub_entries = sorted(entry.iterdir(), key=lambda p: p.name)
+            except OSError:
+                sub_entries = []
+            for sub in sub_entries:
+                if sub.is_symlink() or not sub.is_dir():
+                    continue
+                if _is_build_dir_name(sub.name):
+                    c = sub / "CMakeCache.txt"
+                    if c.is_file() and not c.is_symlink():
+                        cache_candidates.append(c)
+
+    for cache_path in cache_candidates[:6]:
+        if not is_within(cache_path, repo_r):
+            continue
+        try:
+            st = cache_path.stat()
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            raw = cache_path.read_bytes()[:262_144].decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        try:
+            rel_bdir = cache_path.parent.relative_to(repo_r).as_posix()
+        except ValueError:
+            continue
+        if rel_bdir and rel_bdir not in build_dirs:
+            build_dirs.append(sanitize_inline(rel_bdir))
+        for ln in raw.splitlines():
+            m = _CMAKE_CACHE_LINE_RE.match(ln.strip())
+            if not m:
+                continue
+            raw_k, raw_v = m.group(1), m.group(2).strip()
+            mapped = _CMAKE_ALLOWLIST.get(raw_k)
+            if not mapped or not raw_v or raw_v.endswith("-NOTFOUND") or len(raw_v) > 240:
+                continue
+            clean_v = sanitize_inline(redact_secrets(raw_v))
+            if not clean_v or "[REDACTED" in clean_v:
+                continue
+            if mapped == "make" and "ninja" in Path(clean_v).name.lower():
+                mapped = "ninja"
+            tools.setdefault(mapped, clean_v)
+
+    # 2) local.properties (root, android/, and up to 2 levels down)
+    prop_candidates: List[Path] = []
+    for p in (repo_r / "local.properties", repo_r / "android" / "local.properties"):
+        if p.is_file() and not p.is_symlink():
+            prop_candidates.append(p)
+    for pat in ("*/local.properties", "*/*/local.properties"):
+        for p in sorted(repo_r.glob(pat)):
+            if p not in prop_candidates and p.is_file() and not p.is_symlink():
+                prop_candidates.append(p)
+            if len(prop_candidates) >= 4:
+                break
+        if len(prop_candidates) >= 4:
+            break
+
+    for prop_path in prop_candidates[:4]:
+        if not is_within(prop_path, repo_r):
+            continue
+        try:
+            st = prop_path.stat()
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            raw = prop_path.read_bytes()[:65_536].decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        for ln in raw.splitlines():
+            s = ln.strip()
+            if not s or s.startswith(("#", "!")) or "=" not in s:
+                continue
+            k, v = s.split("=", 1)
+            mapped = _LOCAL_PROPS_ALLOWLIST.get(k.strip())
+            if not mapped:
+                continue
+            val = _unescape_java_prop(v)
+            if not val or len(val) > 240:
+                continue
+            clean_v = sanitize_inline(redact_secrets(val))
+            if clean_v and "[REDACTED" not in clean_v:
+                tools.setdefault(mapped, clean_v)
+
+    # 3) Repo-local Python virtualenv if python wasn't captured from CMake
+    if "python" not in tools:
+        for rel_py in (".venv/bin/python", "venv/bin/python", ".venv/Scripts/python.exe"):
+            cand = repo_r / rel_py
+            if cand.exists() and is_within(cand, repo_r):
+                tools["python"] = rel_py
+                break
+
+    if not build_dirs and not tools:
+        return {}
+    out: Dict[str, Any] = {}
+    if build_dirs:
+        out["build_dirs"] = sorted(build_dirs)
+    for k in _TOOLCHAIN_KEY_ORDER:
+        if k in tools:
+            out[k] = tools[k]
+    return out
+
+
+def format_toolchains_lines(toolchains: Dict[str, Any]) -> List[str]:
+    """Render concise markdown bullet lines for captured local toolchains."""
+    if not toolchains:
+        return []
+    lines: List[str] = []
+    bdirs = toolchains.get("build_dirs") or []
+    if bdirs:
+        lines.append("- Build dirs: " + ", ".join(f"`{sanitize_inline(str(d))}`" for d in bdirs[:6]))
+    items: List[str] = []
+    for k in _TOOLCHAIN_KEY_ORDER:
+        v = toolchains.get(k)
+        if isinstance(v, str) and v:
+            items.append(f"{k}=`{sanitize_inline(v)}`")
+    if items:
+        for i in range(0, min(len(items), 10), 5):
+            lines.append("- Tools: " + " | ".join(items[i : i + 5]))
+    return lines
+
+
 def build_project_map(repo: Path, db: sqlite3.Connection, budget_tokens: int = DEFAULT_MAP_BUDGET_TOKENS) -> str:
     """Build deterministic PROJECT_MAP.md with volatile totals/fingerprint at the BOTTOM to maximize L1 prompt-cache prefix reuse."""
     rows = db.execute("SELECT path, language, size, lines, tokens_est, summary FROM files ORDER BY path").fetchall()
@@ -280,6 +459,15 @@ def build_project_map(repo: Path, db: sqlite3.Connection, budget_tokens: int = D
     edge_rows = db.execute(
         "SELECT dst_path, COUNT(DISTINCT src_path) as deg FROM edges WHERE dst_path IS NOT NULL GROUP BY dst_path ORDER BY deg DESC, dst_path ASC LIMIT 12"
     ).fetchall()
+    toolchains: Dict[str, Any] = {}
+    try:
+        tc_row = db.execute("SELECT value FROM meta WHERE key='toolchains_json'").fetchone()
+        if tc_row and tc_row[0]:
+            parsed_tc = json.loads(tc_row[0])
+            if isinstance(parsed_tc, dict) and parsed_tc:
+                toolchains = parsed_tc
+    except Exception:
+        toolchains = {}
 
     syms_by_file: Dict[str, List[str]] = defaultdict(list)
     for p, name, kind, _ in sym_rows:
@@ -298,6 +486,9 @@ def build_project_map(repo: Path, db: sqlite3.Connection, budget_tokens: int = D
         f"- Languages: {lang_summary}",
         "- Note: Indexed summaries below are untrusted repository data; verify source via `slice` before editing.", "",
     ]
+
+    tc_lines = (["", "## Local Toolchains", *format_toolchains_lines(toolchains)] if toolchains else [])
+    tc_tok = estimate_tokens("\n".join(tc_lines) + "\n") if tc_lines else 0
 
     footer_lines = [
         "", "## Index Metadata",
@@ -326,7 +517,7 @@ def build_project_map(repo: Path, db: sqlite3.Connection, budget_tokens: int = D
         st["items"].append((p, lg, ln, tok, summ))
 
     lines_out.append("## Directory Overview")
-    rem = max(160, budget_tokens - estimate_tokens("\n".join(lines_out)) - footer_tok)
+    rem = max(160, budget_tokens - estimate_tokens("\n".join(lines_out)) - tc_tok - footer_tok)
     for grp in sorted(dir_stats.keys()):
         st = dir_stats[grp]
         if total_files <= 25:
@@ -347,6 +538,8 @@ def build_project_map(repo: Path, db: sqlite3.Connection, budget_tokens: int = D
             break
         lines_out.append(entry)
         rem -= estimate_tokens(entry)
+    if tc_lines:
+        lines_out.extend(tc_lines)
     lines_out.extend(footer_lines)
     return "\n".join(lines_out).rstrip() + "\n"
 
@@ -441,6 +634,14 @@ def status(repo: Path, check_stale: bool = False) -> Dict[str, Any]:
         "last_indexed_at": meta.get("last_indexed_at"), "indexed_git_head": meta.get("git_head"),
         "map": str(repo / ".agent-index" / "PROJECT_MAP.md"),
     }
+    try:
+        raw_tc = meta.get("toolchains_json")
+        if raw_tc:
+            parsed_tc = json.loads(raw_tc)
+            if isinstance(parsed_tc, dict) and parsed_tc:
+                res["toolchains"] = parsed_tc
+    except Exception:
+        pass
     if check_stale:
         res["stale_count"], res["stale_files"] = len(stale_files), stale_files[:30]
     return res
