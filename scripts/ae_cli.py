@@ -109,6 +109,7 @@ def _usage() -> str:
         "  ae index [--force]                      Incrementally index repo & update PROJECT_MAP.md\n"
         "  ae status [--check-stale | --setup]     Index stats (or pass `--setup` for install status)\n"
         "  ae map [--max-tokens N]                 Print compact PROJECT_MAP.md\n"
+        "  ae inspect <query> [--max-tokens 1600]  1-turn search + outline + top symbol slices\n"
         "  ae search <query> [flags]               FTS5 + identifier-split search (compact default)\n"
         "  ae symbols [pattern] [flags]            List/search extracted symbols\n"
         "  ae outline <path>                       File outline without implementation bodies\n"
@@ -304,8 +305,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return int(context_doctor.main(forwarded_tail))
 
     ctx_no_pos = {"index", "status", "map", "changed", "diff-pack", "watch"}
-    ctx_with_pos = {"search", "symbols", "outline", "slice", "refs", "deps", "callgraph", "pack", "trace-pack", "tests-for", "show"}
-    ctx_compact_default = {"search", "symbols", "outline", "refs", "deps"}
+    ctx_with_pos = {"inspect", "search", "symbols", "outline", "slice", "refs", "deps", "callgraph", "pack", "trace-pack", "tests-for", "show"}
+    ctx_compact_default = {"inspect", "search", "symbols", "outline", "refs", "deps"}
 
     if cmd in ctx_no_pos or cmd in ctx_with_pos or cmd == "run":
         if ctx_dir not in sys.path:

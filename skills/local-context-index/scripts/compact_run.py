@@ -26,16 +26,26 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
 _PY_FAIL_HDR_RE = re.compile(r"^(?:={3,}|-{3,}|FAIL:|ERROR:|FAILED |E\s+|AssertionError|Traceback \(most recent)")
 _JS_TS_ERR_RE = re.compile(r"(?:^FAIL\s+|\berror TS\d+:|^\s*●\s+|Expected:|Received:|AssertionError|TypeError:|ReferenceError:|SyntaxError:)")
 _GO_RUST_ERR_RE = re.compile(r"(?:^---\s+FAIL:|^FAIL\t|^error(?:\[E\d+\])?:|^\s*-->\s+|panic:|thread '.*' panicked)")
+_COMPILER_ERR_RE = re.compile(
+    r"(?:^[^\s][^:]*:\d+(?::\d+)?:\s*(?:fatal )?error:|\berror\s+(?:C|LNK)\d+\s*:|^CMake Error\b|^FAILED:\s+|"
+    r"^ninja: build stopped|^ld(?:\.lld)?:\s*error:|undefined reference to\b|unresolved external symbol\b)"
+)
 _GEN_ERR_RE = re.compile(r"(?i)(?:\berror\b|\bfailed\b|\bfatal\b|\bexception\b|\btraceback\b|\bpanic\b|\bassertion|\berr!|\bexit code [1-9])")
 _WARN_SETUP_RE = re.compile(
-    r"(?i)(?:\b(?:deprecation|user|runtime|resource|future|pytest)?warning\b|\bwarn(?:ing)?\s*:|\berror at (?:setup|teardown) of\b|"
-    r"captured (?:stderr|log|stdout)|conftest\.py|\bfixture\b.*(?:not found|error|warning|deprecated))"
+    r"(?i)(?:\b(?:deprecation|user|runtime|resource|future|pytest)?warning\b|\bwarn(?:ing)?\s*:|"
+    r":\d+(?::\d+)?:\s*warning:|\bwarning\s+C\d+\s*:|^CMake Warning\b|"
+    r"\berror at (?:setup|teardown) of\b|captured (?:stderr|log|stdout)|conftest\.py|\bfixture\b.*(?:not found|error|warning|deprecated))"
 )
+_TEMPLATE_NOTE_RE = re.compile(
+    r"^(?:\s*in instantiation of\b|\s*required from\b|[^:]+:\d+(?::\d+)?:\s*note:\s*(?:in instantiation|required from|candidate|in expansion of macro|template argument)|^\s*=\s*note:)"
+)
+_WARN_LOC_NORM_RE = re.compile(r"^([^:]+):\d+(?::\d+)?:\s*(warning:.*)$")
 _SUMMARY_RE = re.compile(
-    r"(?i)(?:^Ran \d+ test|^OK\b|^FAILED \(|\d+\s+(?:passed|failed|error|skipped|warnings?)|Test Suites:|Tests:|test result:|BUILD (?:SUCCESS|FAIL)|Found \d+ error)"
+    r"(?i)(?:^Ran \d+ test|^OK\b|^FAILED \(|\d+\s+(?:passed|failed|error|skipped|warnings?)|Test Suites:|Tests:|test result:|BUILD (?:SUCCESS|FAIL)|Found \d+ error|ninja: build stopped|error: could not compile)"
 )
-_PASS_NOISE_RE = re.compile(r"(?:^\s*(?:✓|✔|PASS|ok\s+\S+|\.\.\. ok$|passing)|^test\s+\S+\s+\.\.\.\s+ok$)")
+_PASS_NOISE_RE = re.compile(r"(?:^\s*(?:✓|✔|PASS|ok\s+\S+|\.\.\. ok$|passing)|^test\s+\S+\s+\.\.\.\s+ok$|^\[\d+/\d+\]\s+(?:Building|Compiling|Linking)\b)")
 _EXTERNAL_FRAME_RE = re.compile(r"(?:/site-packages/|/dist-packages/|/node_modules/|/Library/Frameworks/Python|/usr/lib/python|/lib/python3\.\d+/)")
+_DEFAULT_MAX_BUDGET_TOKENS = 1200
 
 
 def _strip_ansi_and_cr(raw: str) -> str:
@@ -68,6 +78,31 @@ def _dedup_consecutive(lines: Sequence[str]) -> List[str]:
     return out
 
 
+def _collapse_template_notes(lines: Sequence[str], *, keep_head: int = 2) -> List[str]:
+    """Collapse long C++/Rust template-instantiation and note backtraces while preserving root causes."""
+    out: List[str] = []
+    run: List[str] = []
+
+    def _flush() -> None:
+        if not run:
+            return
+        if len(run) <= keep_head:
+            out.extend(run)
+        else:
+            out.extend(run[:keep_head])
+            out.append(f"... [{len(run) - keep_head} template/note lines collapsed] ...")
+        run.clear()
+
+    for ln in lines:
+        if _TEMPLATE_NOTE_RE.match(ln):
+            run.append(ln)
+        else:
+            _flush()
+            out.append(ln)
+    _flush()
+    return out
+
+
 def compress_command_output(
     raw_text: str,
     exit_code: int,
@@ -81,9 +116,13 @@ def compress_command_output(
     Preserves error anchors, fixture/warning context (preventing tunnel vision), and summary footers.
     Pass `verbose=True` for wider pre-error context and higher warning retention.
     """
+    if not verbose:
+        budget_tokens = min(int(budget_tokens), _DEFAULT_MAX_BUDGET_TOKENS)
     cleaned = redact_secrets(_strip_ansi_and_cr(raw_text))
     raw_tok = estimate_tokens(cleaned)
     lines = _dedup_consecutive(cleaned.splitlines())
+    if not verbose:
+        lines = _collapse_template_notes(lines)
     if not lines:
         return "(no output)", {
             "raw_tokens_est": 0, "compact_tokens_est": 3, "token_savings_pct": 0.0,
@@ -106,19 +145,27 @@ def compress_command_output(
     for idx, ln in enumerate(lines):
         if _SUMMARY_RE.search(ln):
             summary_lines.append(ln)
-        is_err = bool(_PY_FAIL_HDR_RE.search(ln) or _JS_TS_ERR_RE.search(ln) or _GO_RUST_ERR_RE.search(ln) or _GEN_ERR_RE.search(ln))
-        if is_err and not _PASS_NOISE_RE.search(ln):
+        is_err = bool(
+            _PY_FAIL_HDR_RE.search(ln)
+            or _JS_TS_ERR_RE.search(ln)
+            or _GO_RUST_ERR_RE.search(ln)
+            or _COMPILER_ERR_RE.search(ln)
+            or _GEN_ERR_RE.search(ln)
+        )
+        if is_err and not _PASS_NOISE_RE.search(ln) and not _TEMPLATE_NOTE_RE.match(ln):
             error_indices.append(idx)
         elif _WARN_SETUP_RE.search(ln) and not _PASS_NOISE_RE.search(ln):
             warning_indices.append(idx)
 
-    # Deduplicate identical warning lines while keeping earliest line index (e.g. fixture warning 40 lines up)
+    # Deduplicate identical or location-only-different warnings while keeping earliest line index
     unique_warning_indices: List[int] = []
     seen_warn_text: set[str] = set()
     for wi in warning_indices:
         norm_w = lines[wi].strip()
-        if norm_w and norm_w not in seen_warn_text:
-            seen_warn_text.add(norm_w)
+        m_loc = _WARN_LOC_NORM_RE.match(norm_w)
+        dedup_key = f"{Path(m_loc.group(1)).name}:{m_loc.group(2)}" if m_loc else norm_w
+        if dedup_key and dedup_key not in seen_warn_text:
+            seen_warn_text.add(dedup_key)
             unique_warning_indices.append(wi)
 
     selected: List[str] = []
@@ -180,14 +227,14 @@ def compress_command_output(
 
     # Enforce strict token budget (prioritize summary footer + top failure details)
     header = f"[compressed {len(lines)} lines (~{raw_tok:,} tok) -> budget {budget_tokens} tok | mode={mode}]"
-    footer_lines = [s for s in dict.fromkeys(summary_lines[-5:]) if s not in selected[-6:]]
+    all_footer_lines = list(dict.fromkeys(summary_lines[-5:]))
     warn_notice = (
         f"... [{warnings_omitted_pre_cap} warning/setup line(s) omitted; inspect full_log or rerun with --verbose]"
         if warnings_omitted_pre_cap > 0
         else ""
     )
-    footer_txt = ("\n--- summary ---\n" + "\n".join(footer_lines)) if footer_lines else ""
-    reserve = estimate_tokens(header + "\n" + warn_notice + "\n" + footer_txt + "\n... [truncated; see full log]")
+    footer_reserve_txt = ("\n--- summary ---\n" + "\n".join(all_footer_lines)) if all_footer_lines else ""
+    reserve = estimate_tokens(header + "\n" + warn_notice + "\n" + footer_reserve_txt + "\n... [truncated; slice full_log path or rerun with --verbose for full context]")
     avail = max(40, budget_tokens - reserve)
 
     kept_lines: List[str] = []
@@ -227,6 +274,8 @@ def compress_command_output(
     if warnings_omitted > 0 and not warn_notice:
         warn_notice = f"... [{warnings_omitted} warning/setup line(s) omitted; inspect full_log or rerun with --verbose]"
 
+    footer_lines = [s for s in all_footer_lines if s not in kept_lines[-6:]]
+    footer_txt = ("\n--- summary ---\n" + "\n".join(footer_lines)) if footer_lines else ""
     parts = [header, "\n".join(kept_lines)]
     if warn_notice:
         parts.append(warn_notice)
@@ -315,7 +364,7 @@ def run_compact(
         raw_out = partial + f"\nERROR: Command timed out after {timeout}s\n"
     duration_ms = round((time.perf_counter() - t0) * 1000, 1)
 
-    eff_budget = max(budget_tokens, 1600) if verbose and budget_tokens == 800 else budget_tokens
+    eff_budget = max(budget_tokens, 1600) if verbose and budget_tokens == 800 else (budget_tokens if verbose else min(budget_tokens, _DEFAULT_MAX_BUDGET_TOKENS))
     compact_txt, stats = compress_command_output(raw_out, exit_code, budget_tokens=eff_budget, repo=repo_r, verbose=verbose)
     log_rel = _archive_full_log(repo_r, cmd_display, exit_code, raw_out) if archive_log else None
 

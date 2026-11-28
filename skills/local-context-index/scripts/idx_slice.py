@@ -443,6 +443,175 @@ def format_compact_pack(pack: Dict[str, Any]) -> str:
     return "\n".join(out).rstrip()
 
 
+def inspect_query(
+    repo: Path,
+    query: str,
+    max_tokens: int = 1600,
+    lang: Optional[str] = None,
+    path_prefix: Optional[str] = None,
+    top_symbols: int = 2,
+) -> Dict[str, Any]:
+    """1-turn Search + Outline + Top-Symbol Slices strictly within `max_tokens`."""
+    repo = repo.resolve()
+    budget = max(120, int(max_tokens))
+    db, _ = db_open(repo, read_only=True)
+    total_files = db.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+    total_repo_tokens = db.execute("SELECT COALESCE(SUM(tokens_est), 0) FROM files").fetchone()[0]
+    db.close()
+    if total_files == 0:
+        index(repo)
+        db, _ = db_open(repo, read_only=True)
+        total_repo_tokens = db.execute("SELECT COALESCE(SUM(tokens_est), 0) FROM files").fetchone()[0]
+        db.close()
+
+    hits = search(repo, query, limit=5, lang=lang, path_prefix=path_prefix)
+    terms = tokenize_query(query)
+
+    outlines: List[Dict[str, Any]] = []
+    for h in hits[:2]:
+        try:
+            ol = file_outline(repo, h["path"])
+            outlines.append({
+                "path": ol["path"],
+                "lines": ol["lines"],
+                "full_file_tokens_est": ol["full_file_tokens_est"],
+                "summary": ol["summary"],
+                "symbols": ol["symbols"][:10],
+            })
+        except SystemExit:
+            continue
+
+    # Rank candidate symbols across top hits by query-term coverage
+    candidates: List[Tuple[int, int, str, Dict[str, Any]]] = []
+    for h_idx, h in enumerate(hits[:4]):
+        for s in h.get("symbols", []):
+            hay = f"{s.get('name', '')} {s.get('signature', '')}".lower()
+            score = sum(1 for t in terms if t in hay)
+            candidates.append((score, -h_idx, h["path"], s))
+    candidates.sort(key=lambda item: (-item[0], -item[1]))
+
+    header_est = estimate_tokens(
+        f"# Inspect: {query}\nHits: {len(hits)} | Budget: {budget} tok\n"
+    ) + 24
+    used = header_est
+
+    kept_outlines: List[Dict[str, Any]] = []
+    outline_budget = max(80, int(budget * 0.35))
+    outline_used = 0
+    for ol in outlines:
+        ol_lines = [f"- `{ol['path']}` ({ol['lines']}L, ~{ol['full_file_tokens_est']} tok) — {ol['summary']}"]
+        for s in ol["symbols"][:6]:
+            ol_lines.append(f"  L{s['lines']} [{s['kind']}] {s['signature']}")
+        ol_txt = "\n".join(ol_lines)
+        otok = estimate_tokens(ol_txt) + 4
+        if outline_used + otok <= outline_budget and used + otok <= budget:
+            kept_outlines.append({**ol, "compact_text": ol_txt})
+            outline_used += otok
+            used += otok
+
+    slices_out: List[Dict[str, Any]] = []
+    seen_sym_keys: set[Tuple[str, int]] = set()
+    for _sc, _hi, fpath, sym in candidates:
+        if len(slices_out) >= max(1, top_symbols):
+            break
+        key = (fpath, int(sym["line"]))
+        if key in seen_sym_keys:
+            continue
+        rem = budget - used - 24
+        if rem < 60:
+            break
+        try:
+            sl = slice_file(repo, fpath, start=int(sym["line"]), end=int(sym["end_line"]), max_tokens=rem)
+        except SystemExit:
+            continue
+        block_tok = estimate_tokens(f"## {sl['path']} :: {sym['name']} L{sl['start_line']}-{sl['end_line']}\n{sl['text']}") + 6
+        if used + block_tok <= budget or not slices_out:
+            seen_sym_keys.add(key)
+            slices_out.append({
+                "path": sl["path"],
+                "symbol": sym["name"],
+                "start_line": sl["start_line"],
+                "end_line": sl["end_line"],
+                "total_lines": sl["total_lines"],
+                "full_file_tokens_est": sl["full_file_tokens_est"],
+                "slice_tokens_est": sl["slice_tokens_est"],
+                "text": sl["text"],
+            })
+            used += block_tok
+
+    if not slices_out and hits and hits[0].get("snippets"):
+        sn = hits[0]["snippets"][0]
+        rem = max(40, budget - used - 24)
+        try:
+            sl = slice_file(repo, hits[0]["path"], start=sn["start_line"], end=sn["end_line"], max_tokens=rem)
+            slices_out.append({
+                "path": sl["path"],
+                "symbol": None,
+                "start_line": sl["start_line"],
+                "end_line": sl["end_line"],
+                "total_lines": sl["total_lines"],
+                "full_file_tokens_est": sl["full_file_tokens_est"],
+                "slice_tokens_est": sl["slice_tokens_est"],
+                "text": sl["text"],
+            })
+        except SystemExit:
+            pass
+
+    res: Dict[str, Any] = {
+        "query": query,
+        "budget_tokens": budget,
+        "tokens_used_est": used,
+        "naive_full_repo_tokens_est": total_repo_tokens,
+        "hits": [{"path": h["path"], "score": h["score"], "summary": h["summary"]} for h in hits],
+        "outlines": kept_outlines,
+        "slices": slices_out,
+    }
+    rendered = format_compact_inspect(res)
+    # Final strict budget clamp on rendered compact text
+    while estimate_tokens(rendered) > budget and len(res["slices"]) > 1:
+        res["slices"].pop()
+        rendered = format_compact_inspect(res)
+    if estimate_tokens(rendered) > budget and res["outlines"]:
+        res["outlines"].pop()
+        rendered = format_compact_inspect(res)
+    if estimate_tokens(rendered) > budget and res["slices"]:
+        max_chars = max(120, (budget - 80) * 4)
+        sl0 = res["slices"][0]
+        if len(sl0["text"]) > max_chars:
+            sl0["text"] = sl0["text"][:max_chars] + "\n... [truncated to budget]"
+        rendered = format_compact_inspect(res)
+    res["tokens_used_est"] = estimate_tokens(rendered)
+
+    full_files_tok = sum({s["path"]: s["full_file_tokens_est"] for s in slices_out}.values())
+    if full_files_tok > res["tokens_used_est"]:
+        record_saving("inspect", full_files_tok, res["tokens_used_est"], repo=repo)
+    return res
+
+
+def format_compact_inspect(res: Dict[str, Any]) -> str:
+    hits = res.get("hits", [])
+    out = [
+        f"# Inspect: {res['query']} ({len(hits)} hit(s), ~{res['tokens_used_est']}/{res['budget_tokens']} tok)"
+    ]
+    if not hits:
+        out.append("No matching files or symbols found.")
+        return "\n".join(out)
+    out.append("## Matches")
+    for h in hits[:5]:
+        out.append(f"- `{h['path']}` (score={h['score']}) — {h['summary']}")
+    if res.get("outlines"):
+        out.append("\n## Outlines")
+        for ol in res["outlines"]:
+            out.append(ol["compact_text"])
+    if res.get("slices"):
+        out.append("\n## Slices")
+        for sl in res["slices"]:
+            sym_lbl = f" :: {sl['symbol']}" if sl.get("symbol") else ""
+            out.append(f"### {sl['path']}{sym_lbl} L{sl['start_line']}-{sl['end_line']}/{sl['total_lines']}")
+            out.append(sl["text"])
+    return "\n".join(out)
+
+
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 

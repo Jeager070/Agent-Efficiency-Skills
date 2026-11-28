@@ -40,11 +40,12 @@ DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
 
 # Lean tool profiles to minimize per-turn MCP schema token overhead:
-# - core (7 tools): ~83% smaller schema than full; covers 95% of everyday coding-agent savings
-# - ide (14 tools): full local code intelligence + state/audit without pipeline/routing ceremony
-# - full (39 tools): complete lifecycle, routing, and custom-pipeline prompt-cache API
+# - core (8 tools): ~80%+ smaller schema than full; covers 95% of everyday coding-agent savings
+# - ide (15 tools): full local code intelligence + state/audit without pipeline/routing ceremony
+# - full (40 tools): complete lifecycle, routing, and custom-pipeline prompt-cache API
 TOOL_PROFILES: Dict[str, Optional[Tuple[str, ...]]] = {
     "core": (
+        "ae_inspect",
         "ae_search",
         "ae_slice",
         "ae_run_compact",
@@ -56,6 +57,7 @@ TOOL_PROFILES: Dict[str, Optional[Tuple[str, ...]]] = {
     "ide": (
         "ae_index",
         "ae_map",
+        "ae_inspect",
         "ae_search",
         "ae_outline",
         "ae_slice",
@@ -97,6 +99,7 @@ TOOLS: List[Dict[str, Any]] = [
     # --- Context Index Tools ---
     _tool_spec("ae_index", "Incrementally index a local repository and build cache-stable PROJECT_MAP.md.", {"repo": {"type": "string"}, "force": {"type": "boolean"}, "map_budget_tokens": {"type": "integer"}}, ["repo"]),
     _tool_spec("ae_map", "Return the compact, token-budgeted PROJECT_MAP.md for a repository.", {"repo": {"type": "string"}, "max_tokens": {"type": "integer"}}, ["repo"]),
+    _tool_spec("ae_inspect", "1-turn search + file outline + top symbol slices within token budget.", {"repo": {"type": "string"}, "query": {"type": "string"}, "max_tokens": {"type": "integer"}, "lang": {"type": "string"}, "path_prefix": {"type": "string"}}, ["repo", "query"]),
     _tool_spec("ae_search", "Hybrid FTS5 BM25 + symbol search over the indexed repository.", {"repo": {"type": "string"}, "query": {"type": "string"}, "limit": {"type": "integer"}, "lang": {"type": "string"}, "path_prefix": {"type": "string"}, "max_tokens": {"type": "integer"}}, ["repo", "query"]),
     _tool_spec("ae_symbols", "Search extracted symbols across languages.", {"repo": {"type": "string"}, "pattern": {"type": "string"}, "path": {"type": "string"}, "kind": {"type": "string"}, "limit": {"type": "integer"}}, ["repo"]),
     _tool_spec("ae_outline", "Return structural file outline (imports & symbol line ranges) without file body.", {"repo": {"type": "string"}, "path": {"type": "string"}}, ["repo", "path"]),
@@ -168,6 +171,14 @@ def _call_tool(name: str, args: Dict[str, Any]) -> Any:
             finally:
                 db.close()
         return {"map": mp.read_text(encoding="utf-8")}
+    if name == "ae_inspect":
+        return context_index.inspect_query(
+            Path(args["repo"]),
+            args["query"],
+            max_tokens=int(args.get("max_tokens", 1600)),
+            lang=args.get("lang"),
+            path_prefix=args.get("path_prefix"),
+        )
     if name == "ae_search":
         return context_index.search(Path(args["repo"]), args["query"], limit=int(args.get("limit", 8)), lang=args.get("lang"), path_prefix=args.get("path_prefix"), max_tokens=args.get("max_tokens"))
     if name == "ae_symbols":

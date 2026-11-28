@@ -33,8 +33,10 @@ from idx_slice import (  # noqa: E402, F401
     diff_pack,
     file_outline,
     format_compact_diff_pack as _format_compact_diff_pack,
+    format_compact_inspect as _format_compact_inspect,
     format_compact_multi_slice as _format_compact_multi_slice,
     format_compact_pack as _format_compact_pack,
+    inspect_query,
     slice_file,
     slice_many,
 )
@@ -76,6 +78,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--path-prefix", default=None)
     p.add_argument("--max-tokens", type=int, default=None)
     p.add_argument("--format", choices=["json", "compact"], default="json")
+
+    p = sub.add_parser("inspect", help="1-turn Search + Outline + Top-Symbol Slices within token budget")
+    p.add_argument("repo", type=Path)
+    p.add_argument("query")
+    p.add_argument("--max-tokens", type=int, default=1600)
+    p.add_argument("--lang", default=None)
+    p.add_argument("--path-prefix", default=None)
+    p.add_argument("--format", choices=["json", "compact"], default="compact")
 
     p = sub.add_parser("symbols", help="Search extracted symbols across languages")
     p.add_argument("repo", type=Path)
@@ -214,6 +224,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     elif args.cmd == "search":
         hits = search(repo, args.query, limit=args.limit, lang=args.lang, path_prefix=args.path_prefix, max_tokens=args.max_tokens)
         print(_format_compact_search(hits) if args.format == "compact" else json.dumps(hits, indent=2, ensure_ascii=False))
+    elif args.cmd == "inspect":
+        res = inspect_query(repo, args.query, max_tokens=args.max_tokens, lang=args.lang, path_prefix=args.path_prefix)
+        print(_format_compact_inspect(res) if args.format == "compact" else json.dumps(res, indent=2, ensure_ascii=False))
     elif args.cmd == "symbols":
         syms = list_symbols(repo, args.pattern, path_filter=args.path, kind_filter=args.kind, limit=args.limit)
         if args.format == "compact":

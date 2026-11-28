@@ -159,9 +159,9 @@ class TestSchlagerUpgrades(unittest.TestCase):
         r_core = json.loads(subprocess.run([sys.executable, str(ROOT / "mcp" / "server.py"), "--profile", "core", "--list-tools"], capture_output=True, text=True, check=True).stdout)
         r_ide = json.loads(subprocess.run([sys.executable, str(ROOT / "mcp" / "server.py"), "--profile", "ide", "--list-tools"], capture_output=True, text=True, check=True).stdout)
         r_full = json.loads(subprocess.run([sys.executable, str(ROOT / "mcp" / "server.py"), "--profile", "full", "--list-tools"], capture_output=True, text=True, check=True).stdout)
-        self.assertEqual(r_core["tool_count"], 7)
-        self.assertEqual(r_ide["tool_count"], 14)
-        self.assertEqual(r_full["tool_count"], 39)
+        self.assertEqual(r_core["tool_count"], 8)
+        self.assertEqual(r_ide["tool_count"], 15)
+        self.assertEqual(r_full["tool_count"], 40)
         self.assertLess(r_core["schema_tokens_est"], r_full["schema_tokens_est"] * 0.25)
 
         # Live JSON-RPC stdio roundtrip under `--profile core`
@@ -175,7 +175,8 @@ class TestSchlagerUpgrades(unittest.TestCase):
             proc.stdin.flush()
             resp = json.loads(proc.stdout.readline().decode("utf-8"))
             names = [t["name"] for t in resp["result"]["tools"]]
-            self.assertEqual(len(names), 7)
+            self.assertEqual(len(names), 8)
+            self.assertIn("ae_inspect", names)
             self.assertIn("ae_slice", names)
             self.assertIn("ae_run_compact", names)
             self.assertNotIn("ae_cache_register", names)
