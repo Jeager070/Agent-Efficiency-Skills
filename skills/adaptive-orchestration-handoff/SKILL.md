@@ -29,10 +29,11 @@ description: Use when resuming work, before context compaction, handing off betw
    - **Never repeat a recorded `failed`/`rejected` approach** without a new root-cause hypothesis.
    - **1-call auto-checkpoint** before compaction or stopping (captures git diff, touched symbols, optional note/check; `.agent-state/` is auto-added to local `.git/info/exclude`):
      `agent_state.py checkpoint <repo> --note "..." [--cmd "<test>" --exit-code 0]`
-   - **IDE token-waste, repeat-read, USD cost & trend audit** (read-only across Antigravity/Claude/Codex/Gemini/Cursor/OpenCode/Cline transcripts):
+   - **IDE token-waste, repeat-read, USD cost & trend audit** (read-only across Antigravity/Claude/Codex/Gemini/Cursor/OpenCode/Cline transcripts; warns on >35 turns or ≥60k single-turn input tokens → `ae checkpoint` → fresh chat → `ae resume`):
      `agent_state.py audit-sessions --source auto --limit 6` *(or visual `ae audit`)*
-   - **Always-on context bloat, top-10 skills & safe pruning** (read-only by default):
+   - **Always-on context bloat, top-10 skills & safe pruning** (flags loose root files, MCP schema tax, missing `.geminiignore`/`.claudeignore`/`.cursorignore`, and inactive `ae_gate`):
      `python3 <skill-dir>/scripts/context_doctor.py <repo>` *(or `ae doctor` / `ae doctor --prune --apply` / `ae savings --statusline`)*
+   - **Zero-friction setup, enforcement & rollback:** `ae init --enforce` (or `--enforce --no-mcp` for 0 MCP schema tokens + IDE ignore files), `ae mcp --profile core`, `ae install-status`, `ae uninstall`.
    - Granular logs when needed: `record-inspection`, `record-attempt` (`worked|failed|rejected`), `decision` (`--supersedes D-001`), `record-check`.
 3. **Finish or hand off cleanly**:
    - Lifecycle: `block`, `cancel`, `reopen`, `switch`, `prune`.

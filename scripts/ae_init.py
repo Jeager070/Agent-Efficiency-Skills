@@ -235,8 +235,11 @@ def format_init_summary(res: Dict[str, Any]) -> str:
         lines.append(_box_row(f"  CLI      : {res['cli_bin']}"))
     if res.get("runtime_hooks"):
         for h in res["runtime_hooks"]:
-            mode_s = "opt-in auto-wrap" if h["auto_wrap"] else "safe hint-only"
-            lines.append(_box_row(f"  Hooks    : {h['client']} ({mode_s}, SessionStart=ae resume)"))
+            if h["client"] == "gemini-gate":
+                lines.append(_box_row("  Hooks    : gemini-gate (enforce ae_gate.py)"))
+            else:
+                mode_s = "enforce (ae_gate)" if h.get("enforce") else ("opt-in auto-wrap" if h["auto_wrap"] else "safe hint-only")
+                lines.append(_box_row(f"  Hooks    : {h['client']} ({mode_s}, SessionStart=ae resume)"))
     if res.get("index"):
         idx = res["index"]
         lines.append(_box_row(f"  Indexed  : {idx.get('indexed', 0)} files, {idx.get('symbols', 0)} symbols"))

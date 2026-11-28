@@ -2,6 +2,12 @@
 
 All notable changes to **AgentEfficiency Skills (`ae`)** are documented in this file.
 
+## [2.1.1] - 2026-11-28
+
+### Fixed
+- **Skill references (`SKILL.md`):** Documented `ae inspect`, `ae init --enforce` / `--no-mcp` / `--ignore-files`, `ae mcp`, `ae install-status`, `ae uninstall`, and 60k-turn / loose-file diagnostics directly inside `local-context-index/SKILL.md` and `adaptive-orchestration-handoff/SKILL.md`.
+- **`ae init --enforce` summary output:** Fixed `format_init_summary()` displaying `enforce (ae_gate)` instead of `safe hint-only` when `--enforce` is active.
+
 ## [2.1.0] - 2026-11-28
 
 ### Added

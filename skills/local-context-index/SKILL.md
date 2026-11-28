@@ -1,6 +1,6 @@
 ---
 name: local-context-index
-description: Use when reading multiple files, searching a ≥15-file repo, debugging stacktraces, or running noisy tests/builds — slices exact symbols (`slice`), compresses logs + failing frames (`run`/`trace-pack`), and finds minimal affected tests (`tests-for`).
+description: Use when reading multiple files, searching a ≥15-file repo, debugging stacktraces, or running noisy tests/builds — runs 1-turn `inspect`, slices exact symbols (`slice`), compresses logs + failing frames (`run`/`trace-pack`), and finds minimal tests (`tests-for`).
 ---
 
 # Local Context Index
@@ -20,8 +20,9 @@ Retrieve only the exact files, outlines, and line ranges needed for the current 
    python3 <skill-dir>/scripts/context_index.py index <repo>
    python3 <skill-dir>/scripts/context_index.py map <repo>
    ```
-2. **Locate targets with FTS5 + symbols** (or `changed <repo> --base HEAD` when resuming/reviewing):
+2. **Locate targets with 1-turn `inspect` or FTS5 `search` + symbols** (or `changed <repo> --base HEAD` when resuming/reviewing):
    ```bash
+   python3 <skill-dir>/scripts/context_index.py inspect <repo> "<query>" --max-tokens 1600
    python3 <skill-dir>/scripts/context_index.py search <repo> "<query>" --format compact --max-tokens 1200
    python3 <skill-dir>/scripts/context_index.py symbols <repo> "<name>" --format compact
    python3 <skill-dir>/scripts/context_index.py changed <repo>
@@ -44,7 +45,7 @@ Retrieve only the exact files, outlines, and line ranges needed for the current 
    python3 <skill-dir>/scripts/context_index.py trace-pack <repo> --file err.log --budget-tokens 1500
    python3 <skill-dir>/scripts/context_index.py run <repo> --budget-tokens 800 -- pytest -q
    ```
-   *(If `ae` CLI is installed via `ae init` or `install.py --install-cli`, use short forms like `ae search`, `ae slice a.py:foo b.py:bar`, `ae tests-for`, `ae diff-pack`, `ae trace-pack`, `ae run -- pytest`, and check saved tokens via `ae savings`.)*
+   *(If `ae` CLI is installed via `ae init --enforce`, use short forms like `ae inspect`, `ae search`, `ae slice a.py:foo b.py:bar`, `ae tests-for`, `ae diff-pack`, `ae trace-pack`, `ae run -- pytest`, and check saved tokens via `ae savings`.)*
 6. **Refresh incrementally at phase/handoff boundaries** (`index <repo>` automatically adds `.agent-index/` to local `.git/info/exclude` and splits CamelCase/snake_case identifiers into FTS5 for natural keyword queries).
 
 ## Quick Reference
@@ -52,6 +53,7 @@ Retrieve only the exact files, outlines, and line ranges needed for the current 
 | Need | Command | Typical Cost |
 |---|---|---|
 | Repo orientation | `map <repo> [--max-tokens N]` | 400–1,500 tok |
+| 1-turn search+outline+slice | `inspect <repo> "<q>" --max-tokens 1600` (`ae inspect`) | Strictly ≤ `1,600` tok |
 | Find relevant files | `search <repo> "<q>" --format compact` (CamelCase/snake_case aware) | 200–900 tok |
 | Inspect file shape | `outline <repo> <path> --format compact` | 10–35% of file |
 | Multi-slice symbols/lines | `slice <repo> a.py:foo b.py:40-95 --max-tokens N` | 10–25% of files |
