@@ -175,7 +175,7 @@ class TestV2GateEngine(unittest.TestCase):
             self.assertIn("ae_gate.py", json.dumps(claude_hooks["hooks"]["PreToolUse"]))
 
             mcp_data = json.loads((fake_home / ".gemini" / "config" / "mcp_config.json").read_text(encoding="utf-8"))
-            self.assertEqual(mcp_data["mcpServers"]["agent-efficiency"]["args"], ["mcp", "--profile", "core"])
+            self.assertEqual(mcp_data["mcpServers"]["agent-efficiency"]["args"], ["mcp", "--profile", "core", "--output-format", "compact"])
 
             gemini_md = (fake_home / ".gemini" / "GEMINI.md").read_text(encoding="utf-8")
             self.assertEqual(gemini_md.count("<!-- agent-efficiency:start -->"), 1)

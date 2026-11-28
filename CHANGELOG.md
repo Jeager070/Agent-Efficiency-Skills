@@ -2,6 +2,14 @@
 
 All notable changes to **AgentEfficiency Skills (`ae`)** are documented in this file.
 
+## [2.2.0] - 2026-11-28
+
+### Added & Improved
+- **Compact MCP tool output (`--output-format compact`, default in `generate_mcp_config()`):** `mcp/server.py` supports `--output-format compact` (default for `ae init --mcp` / `--enforce`) returning crisp compact text instead of indented JSON (~35–50% smaller MCP tool responses) and minified single-line JSON when `--output-format json` is used. Sharpened `ae_slice` and `ae_run_compact` schemas against repeated `read_file` and `git diff` misuse.
+- **`git diff` anti-re-read tip (`compact_run.py`):** Truncated `git diff` / `git show` runs now explicitly suggest `ae_diff_pack` / `ae diff-pack` instead of reading `full_log` in chunks.
+- **Duplicate `ae` rules detection & honest hook status (`ae doctor`):** Detects duplicate manual `ae` policy rules outside `<!-- agent-efficiency:start/end -->` as `[WARN]` and distinguishes repo-enforced `ACTIVE (ae_gate)` from global `configured (hooks.json; client-dep.)`.
+- **Tighter `AGENT_RULES.md`:** Fixes `ae_brief` (instead of non-existent `ae_resume`), explicitly requires batching known line ranges via `ae_slice(targets=...)`, and directs `git diff` to `ae_diff_pack`.
+
 ## [2.1.1] - 2026-11-28
 
 ### Fixed

@@ -78,11 +78,21 @@ def _lint_prompt_file(path: Path) -> Dict[str, Any]:
     if dyn_includes:
         busters.append("dynamic_state_include")
     secret_hits = find_secret_leak_lines(text)
+    has_ae_rules = _RULES_MARKER in text
+    duplicate_ae_rules = False
+    if has_ae_rules:
+        outside = re.sub(rf"{re.escape(_RULES_MARKER)}[\s\S]*?<!-- agent-efficiency:end -->", "", text)
+        dup_signals = sum(
+            1 for kw in ("MANDATORY TOOL POLICY", "ae_slice", "ae_run_compact", "ae_resume", "ae run --", "ae_search")
+            if kw in outside
+        )
+        duplicate_ae_rules = dup_signals >= 2
     return {
         "path": str(path),
         "lines": len(lines),
         "tokens_est": tok,
-        "has_ae_rules": _RULES_MARKER in text,
+        "has_ae_rules": has_ae_rules,
+        "duplicate_ae_rules": duplicate_ae_rules,
         "cache_busters": busters,
         "dynamic_includes": dyn_includes,
         "secret_leaks_count": len(secret_hits),
@@ -600,8 +610,18 @@ def _scan_enforcement_status(repo: Path, home: Path, include_global: bool) -> Di
                 pretool_active = True
                 mode_s = "rewrite" if "--mode rewrite" in blob else "hint"
                 active_hooks.append({"source": lbl, "event": ev_name, "mode": mode_s})
+    has_repo_gate = any(
+        h.get("mode") == "enforce (ae_gate)" and h.get("source", "").startswith("repo/")
+        for h in active_hooks
+    )
+    has_global_gate = any(
+        h.get("mode") == "enforce (ae_gate)" and h.get("source", "").startswith("~/")
+        for h in active_hooks
+    )
     return {
         "gate_active": gate_active,
+        "repo_gate_active": has_repo_gate,
+        "global_gate_configured": has_global_gate,
         "pretool_active": pretool_active,
         "active_hooks": active_hooks,
     }
@@ -692,6 +712,16 @@ def run_doctor(
             "area": "mcp",
             "message": f"{mcp['unique_server_count']} MCP server(s) add ~{mcp_tok:,} always-on schema tokens per turn.",
             "fix": "Prefer native CLIs (`gh`, `psql`, `aws`, `kubectl`, or `ae init --enforce --no-mcp`) for 0 always-on MCP schema tokens.",
+        })
+
+    dup_rule_files = [f for f in rules_files if f.get("duplicate_ae_rules")]
+    if dup_rule_files:
+        score -= 5
+        findings.append({
+            "severity": "medium",
+            "area": "rules",
+            "message": f"[WARN] Duplicate manual `ae` rules found alongside managed block in {', '.join(f['display'] for f in dup_rule_files[:2])}.",
+            "fix": "Remove duplicate rules outside `<!-- agent-efficiency:start/end -->` to save always-on tokens every turn.",
         })
 
     if rules_tok > 2500:
@@ -819,7 +849,14 @@ def format_doctor_card(rep: Dict[str, Any]) -> str:
         pct = round((val / tot) * 100) if ao["total"] > 0 else 0
         lines.append(_box_row(f"  {label} {bar} ~{_fmt_tok(val):>6} tok ({pct:>2}%)"))
     enf = rep.get("enforcement", {})
-    enf_s = "ACTIVE (ae_gate)" if enf.get("gate_active") else ("hint/rewrite" if enf.get("pretool_active") else "inactive")
+    if enf.get("repo_gate_active"):
+        enf_s = "ACTIVE (ae_gate)"
+    elif enf.get("global_gate_configured"):
+        enf_s = "configured (hooks.json; client-dep.)"
+    elif enf.get("pretool_active"):
+        enf_s = "hint/rewrite"
+    else:
+        enf_s = "inactive"
     mcp_srvs = rep.get("mcp", {}).get("servers", [])
     mcp_s = ", ".join(f"{s['name']}({s['note']})" for s in mcp_srvs[:2]) if mcp_srvs else "none"
     lines.append("├──────────────────────────────────────────────────────────────┤")
@@ -851,7 +888,14 @@ def format_doctor_card(rep: Dict[str, Any]) -> str:
 def format_doctor_compact(rep: Dict[str, Any]) -> str:
     ao = rep["always_on_tokens_per_turn"]
     enf = rep.get("enforcement", {})
-    enf_s = "active (ae_gate)" if enf.get("gate_active") else ("hint/rewrite" if enf.get("pretool_active") else "inactive")
+    if enf.get("repo_gate_active"):
+        enf_s = "active (ae_gate)"
+    elif enf.get("global_gate_configured"):
+        enf_s = "configured (hooks.json; client-dependent)"
+    elif enf.get("pretool_active"):
+        enf_s = "hint/rewrite"
+    else:
+        enf_s = "inactive"
     mcp_srvs = rep.get("mcp", {}).get("servers", [])
     mcp_s = ", ".join(f"{s['name']}({s['note']})" for s in mcp_srvs) if mcp_srvs else "none"
     out = [

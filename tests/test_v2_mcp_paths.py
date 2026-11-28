@@ -51,7 +51,7 @@ class TestV2McpAndPaths(unittest.TestCase):
         entry = cfg["mcpServers"]["agent-efficiency"]
         self.assertTrue(Path(entry["command"]).is_absolute())
         self.assertEqual(Path(entry["command"]).name, "ae")
-        self.assertEqual(entry["args"], ["mcp", "--profile", "core"])
+        self.assertEqual(entry["args"], ["mcp", "--profile", "core", "--output-format", "compact"])
 
     def test_gemini_config_paths_detection_doctor_and_idempotency(self):
         with tempfile.TemporaryDirectory() as td:
@@ -76,7 +76,7 @@ class TestV2McpAndPaths(unittest.TestCase):
             data = json.loads(mcp_path.read_text(encoding="utf-8"))
             self.assertIn("other-tool", data["mcpServers"])
             self.assertIn("agent-efficiency", data["mcpServers"])
-            self.assertEqual(data["mcpServers"]["agent-efficiency"]["args"], ["mcp", "--profile", "core"])
+            self.assertEqual(data["mcpServers"]["agent-efficiency"]["args"], ["mcp", "--profile", "core", "--output-format", "compact"])
 
             # Simulate ~/.gemini/config/hooks.json with ae_gate.py
             hooks_path = fake_home / ".gemini" / "config" / "hooks.json"

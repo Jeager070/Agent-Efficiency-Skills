@@ -44,7 +44,7 @@ class TestV2DiagnosticsAndRelease(unittest.TestCase):
             self.assertTrue(any("loose file(s)" in f["message"] for f in rep["findings"]))
 
             card = context_doctor.format_doctor_card(rep)
-            self.assertIn("ACTIVE (ae_gate)", card)
+            self.assertIn("hooks.json", card)
             self.assertIn("agent-efficiency(profile=core)", card)
 
             # Dry-run prune previews without moving
@@ -90,12 +90,12 @@ class TestV2DiagnosticsAndRelease(unittest.TestCase):
         plugin_json = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
         changelog_txt = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 
-        self.assertIn('version = "2.1.1"', pyproject_txt)
-        self.assertIn('__version__ = "2.1.1"', init_txt)
-        self.assertIn('AE_VERSION = "2.1.1"', cli_txt)
-        self.assertIn('SERVER_VERSION = "2.1.1"', mcp_txt)
-        self.assertEqual(plugin_json["version"], "2.1.1")
-        self.assertIn("## [2.1.1]", changelog_txt)
+        self.assertIn('version = "2.2.0"', pyproject_txt)
+        self.assertIn('__version__ = "2.2.0"', init_txt)
+        self.assertIn('AE_VERSION = "2.2.0"', cli_txt)
+        self.assertIn('SERVER_VERSION = "2.2.0"', mcp_txt)
+        self.assertEqual(plugin_json["version"], "2.2.0")
+        self.assertIn("## [2.2.0]", changelog_txt)
 
 
 if __name__ == "__main__":

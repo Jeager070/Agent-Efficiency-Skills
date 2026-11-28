@@ -366,6 +366,8 @@ def run_compact(
 
     eff_budget = max(budget_tokens, 1600) if verbose and budget_tokens == 800 else (budget_tokens if verbose else min(budget_tokens, _DEFAULT_MAX_BUDGET_TOKENS))
     compact_txt, stats = compress_command_output(raw_out, exit_code, budget_tokens=eff_budget, repo=repo_r, verbose=verbose)
+    if exit_code == 0 and (stats.get("truncated") or str(stats.get("mode", "")).startswith("success_summary")) and re.search(r"\bgit\s+(?:diff|show)\b", cmd_display):
+        compact_txt = compact_txt.rstrip() + "\n[Tip: use ae_diff_pack / `ae diff-pack` for budgeted diffs instead of reading full_log]"
     log_rel = _archive_full_log(repo_r, cmd_display, exit_code, raw_out) if archive_log else None
 
     tp_data: Optional[Dict[str, Any]] = None

@@ -376,7 +376,7 @@ def generate_mcp_config(
             found_ae = shutil.which("ae")
             resolved_ae = Path(found_ae).resolve() if found_ae else (Path.home() / ".local" / "bin" / "ae").expanduser().resolve()
         cmd = str(resolved_ae)
-        args = ["mcp", "--profile", profile]
+        args = ["mcp", "--profile", profile, "--output-format", "compact"]
     entry: Dict[str, Any] = {
         "command": cmd,
         "args": args,

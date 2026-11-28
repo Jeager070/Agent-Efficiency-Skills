@@ -35,7 +35,7 @@ import prompt_cache  # noqa: E402
 import route_task  # noqa: E402
 
 SERVER_NAME = "agent-efficiency"
-SERVER_VERSION = "2.1.1"
+SERVER_VERSION = "2.2.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
 
@@ -76,6 +76,9 @@ TOOL_PROFILES: Dict[str, Optional[Tuple[str, ...]]] = {
 _ACTIVE_PROFILE = os.getenv("AGENT_EFFICIENCY_MCP_PROFILE", "full").strip().lower() or "full"
 if _ACTIVE_PROFILE not in TOOL_PROFILES:
     _ACTIVE_PROFILE = "full"
+_ACTIVE_OUTPUT_FORMAT = os.getenv("AGENT_EFFICIENCY_MCP_FORMAT", "json").strip().lower() or "json"
+if _ACTIVE_OUTPUT_FORMAT not in ("json", "compact"):
+    _ACTIVE_OUTPUT_FORMAT = "json"
 
 
 def get_tools(profile: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -103,7 +106,7 @@ TOOLS: List[Dict[str, Any]] = [
     _tool_spec("ae_search", "Hybrid FTS5 BM25 + symbol search over the indexed repository.", {"repo": {"type": "string"}, "query": {"type": "string"}, "limit": {"type": "integer"}, "lang": {"type": "string"}, "path_prefix": {"type": "string"}, "max_tokens": {"type": "integer"}}, ["repo", "query"]),
     _tool_spec("ae_symbols", "Search extracted symbols across languages.", {"repo": {"type": "string"}, "pattern": {"type": "string"}, "path": {"type": "string"}, "kind": {"type": "string"}, "limit": {"type": "integer"}}, ["repo"]),
     _tool_spec("ae_outline", "Return structural file outline (imports & symbol line ranges) without file body.", {"repo": {"type": "string"}, "path": {"type": "string"}}, ["repo", "path"]),
-    _tool_spec("ae_slice", "Read 1 or more targeted symbol bodies or line ranges (`path:sym` or `path:start-end`) from live disk.", {"repo": {"type": "string"}, "path": {"type": "string"}, "targets": {"type": "array", "items": {"type": "string"}}, "symbol": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"}, "context": {"type": "integer"}, "max_tokens": {"type": "integer"}, "with_header": {"type": "boolean"}}, ["repo"]),
+    _tool_spec("ae_slice", "Batch ALL needed symbols/line ranges in ONE call via targets=['a.cpp:10-50','a.cpp:120-160'] (never make multiple read_file calls).", {"repo": {"type": "string"}, "path": {"type": "string"}, "targets": {"type": "array", "items": {"type": "string"}}, "symbol": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"}, "context": {"type": "integer"}, "max_tokens": {"type": "integer"}, "with_header": {"type": "boolean"}}, ["repo"]),
     _tool_spec("ae_deps", "Inspect outgoing imports and incoming blast-radius dependents for a file.", {"repo": {"type": "string"}, "path": {"type": "string"}, "depth": {"type": "integer"}}, ["repo", "path"]),
     _tool_spec("ae_refs", "Find importers and code references to a symbol or file.", {"repo": {"type": "string"}, "target": {"type": "string"}, "limit": {"type": "integer"}}, ["repo", "target"]),
     _tool_spec("ae_callgraph", "Query symbol-level callers and callees across the repository.", {"repo": {"type": "string"}, "symbol": {"type": "string"}, "direction": {"type": "string", "enum": ["both", "callers", "callees"]}, "depth": {"type": "integer"}, "limit": {"type": "integer"}, "lsp": {"type": "boolean"}}, ["repo", "symbol"]),
@@ -112,7 +115,7 @@ TOOLS: List[Dict[str, Any]] = [
     _tool_spec("ae_diff_pack", "Build a strictly token-budgeted git diff + affected symbols + callers bundle.", {"repo": {"type": "string"}, "base": {"type": "string"}, "budget_tokens": {"type": "integer"}}, ["repo"]),
     _tool_spec("ae_trace_pack", "Parse stacktrace text and return strictly budgeted in-repo failing function slices.", {"repo": {"type": "string"}, "trace_text": {"type": "string"}, "budget_tokens": {"type": "integer"}, "max_frames": {"type": "integer"}, "context": {"type": "integer"}}, ["repo", "trace_text"]),
     _tool_spec("ae_tests_for", "Find minimal affected test files for changed or explicit source paths using imports, callgraph & naming.", {"repo": {"type": "string"}, "paths": {"type": "array", "items": {"type": "string"}}, "base": {"type": "string"}, "depth": {"type": "integer"}, "max_tests": {"type": "integer"}}, ["repo"]),
-    _tool_spec("ae_run_compact", "Run a test/build command, archive full log, compress output, and auto-slice failing stacktraces.", {"repo": {"type": "string"}, "command": {"type": "string"}, "budget_tokens": {"type": "integer"}, "timeout": {"type": "integer"}, "include_trace_slices": {"type": "boolean"}, "trace_budget_tokens": {"type": "integer"}, "verbose": {"type": "boolean"}}, ["repo", "command"]),
+    _tool_spec("ae_run_compact", "Run build/test cmd with compressed log + crash slices. For git diff use ae_diff_pack instead.", {"repo": {"type": "string"}, "command": {"type": "string"}, "budget_tokens": {"type": "integer"}, "timeout": {"type": "integer"}, "include_trace_slices": {"type": "boolean"}, "trace_budget_tokens": {"type": "integer"}, "verbose": {"type": "boolean"}}, ["repo", "command"]),
     # --- Routing Tools ---
     _tool_spec("ae_route_task", "Select or switch model tier (low/medium/high/critical) with IDE runtime presets and cache hysteresis.", {"task": {"type": "string"}, "risk": {"type": "string"}, "phase": {"type": "string"}, "complexity": {"type": "string"}, "dependents_count": {"type": "integer"}, "touched_paths": {"type": "array", "items": {"type": "string"}}, "budget_mode": {"type": "string"}, "expected_turns": {"type": "integer"}, "runtime": {"type": "string"}, "repo": {"type": "string"}, "record": {"type": "boolean"}}, ["task"]),
     _tool_spec("ae_route_plan", "Route a list of workflow steps and estimate cost savings vs always-reasoning.", {"steps": {"type": "array", "items": {"type": "string"}}, "risk": {"type": "string"}, "budget_mode": {"type": "string"}, "runtime": {"type": "string"}}, ["steps"]),
@@ -389,6 +392,41 @@ def _call_tool(name: str, args: Dict[str, Any]) -> Any:
     raise KeyError(f"Unknown tool: {name}")
 
 
+def _format_tool_output(tname: str, result: Any, output_format: Optional[str] = None) -> str:
+    fmt = (output_format or _ACTIVE_OUTPUT_FORMAT or "json").strip().lower()
+    if fmt == "compact" and isinstance(result, dict):
+        if tname == "ae_inspect":
+            return context_index._format_compact_inspect(result)
+        if tname == "ae_slice":
+            if "slices" in result:
+                return context_index._format_compact_multi_slice(result)
+            stale = " [STALE]" if result.get("index_stale") else ""
+            return f"# {result['path']} L{result['start_line']}-{result['end_line']}/{result['total_lines']} (~{result['slice_tokens_est']} tok, -{result['token_savings_pct']}%){stale}\n{result['text']}"
+        if tname == "ae_diff_pack":
+            return context_index._format_compact_diff_pack(result)
+        if tname == "ae_tests_for":
+            return context_index._format_compact_tests_for(result)
+        if tname == "ae_run_compact":
+            log_note = f" | full_log={result['full_log']}" if result.get("full_log") else ""
+            hdr = f"$ {result['cmd']} -> exit {result['exit_code']} ({result['duration_ms']}ms, ~{result['raw_tokens_est']} -> ~{result['compact_tokens_est']} tok, -{result['token_savings_pct']}%){log_note}"
+            parts = [hdr, result.get("output", "")]
+            if result.get("trace_slices_md"):
+                parts.append(result["trace_slices_md"])
+            return "\n".join(p for p in parts if p)
+        if tname == "ae_brief" and result.get("brief_markdown"):
+            return str(result["brief_markdown"])
+        if tname == "ae_map" and result.get("map"):
+            return str(result["map"])
+        if tname == "ae_outline":
+            lines = [f"{result['path']} ({result['lines']}L, ~{result['full_file_tokens_est']} tok -> ~{result['outline_tokens_est']} tok, -{result['token_savings_pct']}%)"]
+            for s in result.get("symbols", []):
+                lines.append(f"  L{s['lines']} [{s['kind']}] {s['signature']}")
+            return "\n".join(lines)
+    if fmt == "compact" and tname == "ae_search" and isinstance(result, list):
+        return context_index._format_compact_search(result)
+    return json.dumps(result, separators=(",", ":"), ensure_ascii=False)
+
+
 def handle_rpc(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Process one JSON-RPC 2.0 MCP message and return a response dict (or None for notifications)."""
     method = msg.get("method")
@@ -421,7 +459,7 @@ def handle_rpc(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(result, indent=2, ensure_ascii=False)}], "isError": False},
+                "result": {"content": [{"type": "text", "text": _format_tool_output(tname, result)}], "isError": False},
             }
         except (SystemExit, Exception) as exc:
             return {
@@ -494,13 +532,19 @@ def serve_stdio() -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    global _ACTIVE_PROFILE
+    global _ACTIVE_PROFILE, _ACTIVE_OUTPUT_FORMAT
     ap = argparse.ArgumentParser(description="AgentEfficiency zero-dependency MCP JSON-RPC stdio server.")
     ap.add_argument(
         "--profile",
         choices=sorted(TOOL_PROFILES.keys()),
         default=None,
         help="Tool profile: 'core' (8 lean tools, lowest schema token tax), 'ide' (15 tools), or 'full' (40 tools)",
+    )
+    ap.add_argument(
+        "--output-format",
+        choices=["json", "compact"],
+        default=None,
+        help="Tool response format: 'json' (minified JSON, default) or 'compact' (token-saving text)",
     )
     ap.add_argument("--list-tools", action="store_true", help="Print exposed MCP tools as JSON and exit")
     args = ap.parse_args(argv)
@@ -510,6 +554,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         env_prof = os.getenv("AGENT_EFFICIENCY_MCP_PROFILE", "").strip().lower()
         if env_prof in TOOL_PROFILES:
             _ACTIVE_PROFILE = env_prof
+    if args.output_format:
+        _ACTIVE_OUTPUT_FORMAT = args.output_format
+    else:
+        env_fmt = os.getenv("AGENT_EFFICIENCY_MCP_FORMAT", "").strip().lower()
+        if env_fmt in ("json", "compact"):
+            _ACTIVE_OUTPUT_FORMAT = env_fmt
     active_tools = get_tools(_ACTIVE_PROFILE)
     if args.list_tools:
         schema_tok_est = max(1, (len(json.dumps(active_tools, separators=(",", ":"))) + 3) // 4)

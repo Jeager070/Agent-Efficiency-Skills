@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
-AE_VERSION = "2.1.1"
+AE_VERSION = "2.2.0"
 _BAKED_SKILLS_DIR = ""
 
 
@@ -224,11 +224,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(
             "<!-- agent-efficiency:start -->\n"
             "## Agent Efficiency Workflow (`ae`)\n"
-            "- **START OF EVERY NEW CHAT / WINDOW (FIRST CALL):** On repos with ≥15 files (or whenever `.agent-index/` or `.agent-state/` exists), run `ae resume` FIRST before any `find`, `ls`, `grep`, or `read_file`. It loads checkpoints/handoffs, recent git changes, and `PROJECT_MAP.md` (auto-indexing incrementally) in 1 call — do NOT re-explore the repo afterward.\n"
-            "- **CODE READING & BATCH READS:** Use `ae_inspect` / `ae search` / `ae outline` and ONE batched `ae_slice` call (`a.py:foo a.py:bar --max-tokens 1200`) instead of sequential mini-reads. Never re-read unchanged files already inspected in the session; state a 1-line reason before widening context.\n"
-            "- **TESTS & DEBUGGING:** Wrap ALL build/test commands via `ae run -- <cmd>` (or `ae_run_compact`); run `ae tests-for` first before the full suite; use `ae diff-pack` for reviews and `ae trace-pack` for stacktraces.\n"
-            "- **ANTI-TUNNEL-VISION ESCALATION:** If a bug's root cause isn't visible in the slice/log or a fix fails once, state a 1-line reason and widen context via `ae slice --with-header`, `ae run --verbose`, or the archived `full_log`.\n"
-            "- **BEFORE COMPACTION / NEW WINDOW / FINISHING MULTI-STEP WORK:** Run `ae checkpoint --note \"<what changed + exact next step>\"` (or `ae handoff`) so the next window resumes in 1 call with zero re-exploration. Never `@import` `.agent-state/*` or `CHECKPOINT.md` in always-on rules (breaks prompt caching).\n"
+            "- **START OF EVERY NEW CHAT / WINDOW (FIRST CALL):** On repos with ≥15 files (or `.agent-index/`/`.agent-state/`), run `ae resume` (CLI) or `ae_brief` (MCP) FIRST before any `find`, `ls`, `grep`, or `read_file` — do NOT re-explore afterward.\n"
+            "- **CODE READING & BATCH READS:** Use `ae_inspect` / `ae_search` / `ae_outline`, and even when line numbers are already known in large files, batch ALL ranges into ONE `ae_slice` call (`targets=[\"a.cpp:10-50\",\"a.cpp:120-160\"]`) — NEVER make multiple sequential `read_file` calls or read `.agent-index/logs/` in chunks. State a 1-line reason before widening context.\n"
+            "- **TESTS, DIFFS & DEBUGGING:** Wrap ALL build/test commands via `ae run -- <cmd>` (or `ae_run_compact`); use `ae_diff_pack` directly for `git diff` (never `ae_run_compact` on `git diff`), `ae_tests_for` before full suites, and `ae trace-pack` for stacktraces.\n"
+            "- **ANTI-TUNNEL-VISION ESCALATION:** If a bug's root cause isn't visible in the slice/log or a fix fails once, state a 1-line reason and widen context via `ae_slice(with_header=True)` or `ae_run_compact(verbose=True)`.\n"
+            "- **BEFORE COMPACTION / NEW WINDOW / FINISHING MULTI-STEP WORK:** Run `ae_checkpoint` / `ae checkpoint --note \"<what changed + exact next step>\"` (or `ae handoff`) so the next window resumes cleanly. Never `@import` `.agent-state/*` or `CHECKPOINT.md` in always-on rules (breaks prompt caching).\n"
             "- **SUBAGENT ISOLATION & SESSION RESET:** Delegate broad repo exploration or noisy log triage to a fast/cheap subagent returning a <=10-line summary; start a fresh chat via `ae checkpoint` -> `ae resume` after each milestone or >35 turns.\n"
             "- **DIAGNOSTICS:** Audit real local session waste & always-on overhead read-only via `ae audit` and `ae doctor`.\n"
             "<!-- agent-efficiency:end -->"
