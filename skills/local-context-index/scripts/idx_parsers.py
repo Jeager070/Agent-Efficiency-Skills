@@ -378,10 +378,12 @@ _RUST_SYM: Tuple[Tuple[str, re.Pattern[str]], ...] = (
 _RUST_USE = re.compile(r"^\s*(?:pub\s+)?(?:use|mod)\s+([A-Za-z0-9_:]+)")
 
 _C_LIKE_SYM = (
-    ("class", re.compile(r"^\s*(?:public|private|protected|internal|final|abstract|sealed|data|open|static|\s)*(?:class|interface|struct|enum|protocol|record|actor)\s+([A-Za-z_]\w*)")),
+    ("class", re.compile(r"^\s*(?:(?:public|private|protected|internal|final|abstract|sealed|data|open|static)\s+)*(?:class|interface|struct|enum|protocol|record|actor)\s+([A-Za-z_]\w*)")),
     ("function", re.compile(r"^\s*(?:(?:public|private|protected|internal|static|final|override|virtual|inline|extern|async|suspend|fun|func|def|fn)\s+)*[A-Za-z_][\w<>,\[\]*&?:]*\s+([A-Za-z_]\w*)\s*\([^;]*\)\s*(?:->\s*[^\{]+)?\s*\{")),
 )
 _C_LIKE_TYPE_RE = _C_LIKE_SYM[0][1]
+_C_TYPE_KW_HINT = ("class ", "struct ", "enum ", "interface ", "protocol ", "record ", "actor ")
+_C_SKIP_STMT_PREFIXES = ("return ", "if ", "if(", "for ", "for(", "while ", "while(", "switch ", "switch(", "case ", "else", "break", "continue", "goto ", "delete ", "throw ")
 _C_FUNC_HEAD_RE = re.compile(
     r"^\s*(?:[^=;\n{}()]+?\s+)?([A-Za-z_~]\w*(?:::[A-Za-z_~]\w*)*)\s*\("
 )
@@ -396,6 +398,11 @@ _RUBY_OPEN_RE = re.compile(r"^\s*(?:class|module|def|if|unless|case|while|until|
 _RUBY_END_RE = re.compile(r"^\s*end\b")
 
 SymbolRow = Tuple[str, str, str, int, int, str, str]
+
+
+def _clean_sig(raw: str, already_redacted: bool = False, limit: int = 240) -> str:
+    s = sanitize_inline(raw)
+    return s[:limit] if already_redacted else redact_secrets(s)[:limit]
 
 
 def _unparse(node: ast.AST) -> str:
@@ -415,7 +422,7 @@ def _py_start_line(node: ast.AST) -> int:
     return lineno
 
 
-def _extract_python(text: str) -> Tuple[List[SymbolRow], List[Tuple[str, str]], Optional[str]]:
+def _extract_python(text: str, *, already_redacted: bool = False) -> Tuple[List[SymbolRow], List[Tuple[str, str]], Optional[str]]:
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError, TypeError):
@@ -440,9 +447,9 @@ def _extract_python(text: str) -> Tuple[List[SymbolRow], List[Tuple[str, str]], 
                 bases = [b for b in (_unparse(x) for x in n.bases) if b]
                 sig = f"class {n.name}({', '.join(bases)})" if bases else f"class {n.name}"
                 doc = (ast.get_docstring(n) or "").splitlines()
-                first_doc = redact_secrets(sanitize_inline(doc[0]))[:160] if doc else ""
+                first_doc = _clean_sig(doc[0], already_redacted, 160) if doc else ""
                 start, end = _py_start_line(n), getattr(n, "end_lineno", None) or getattr(n, "lineno", 1)
-                syms.append((n.name, qname, "class", start, end, redact_secrets(sanitize_inline(sig))[:240], first_doc))
+                syms.append((n.name, qname, "class", start, end, _clean_sig(sig, already_redacted), first_doc))
                 visit(n.body, stack + [n.name])
             elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 is_async = isinstance(n, ast.AsyncFunctionDef)
@@ -450,9 +457,9 @@ def _extract_python(text: str) -> Tuple[List[SymbolRow], List[Tuple[str, str]], 
                 ret = _unparse(n.returns) if n.returns else ""
                 sig = f"{'async ' if is_async else ''}def {n.name}({_unparse(n.args)})" + (f" -> {ret}" if ret else "")
                 doc = (ast.get_docstring(n) or "").splitlines()
-                first_doc = redact_secrets(sanitize_inline(doc[0]))[:160] if doc else ""
+                first_doc = _clean_sig(doc[0], already_redacted, 160) if doc else ""
                 start, end = _py_start_line(n), getattr(n, "end_lineno", None) or getattr(n, "lineno", 1)
-                syms.append((n.name, ".".join(stack + [n.name]), kind, start, end, redact_secrets(sanitize_inline(sig))[:240], first_doc))
+                syms.append((n.name, ".".join(stack + [n.name]), kind, start, end, _clean_sig(sig, already_redacted), first_doc))
 
     visit(tree.body, [])
     return syms, imports, mod_doc
@@ -535,7 +542,7 @@ def _ruby_end(lines: List[str], start_idx: int) -> int:
     return min(len(lines), start_idx + 1)
 
 
-def _extract_js_ts(text: str, lines: List[str]) -> Tuple[List[SymbolRow], List[Tuple[str, str]]]:
+def _extract_js_ts(text: str, lines: List[str], *, already_redacted: bool = False) -> Tuple[List[SymbolRow], List[Tuple[str, str]]]:
     syms: List[SymbolRow] = []
     imports = [(m.group(1), "import") for m in _JS_TS_IMP.finditer(text)]
     active_classes: List[Tuple[str, int]] = []  # (class_name, end_line)
@@ -549,7 +556,7 @@ def _extract_js_ts(text: str, lines: List[str]) -> Tuple[List[SymbolRow], List[T
             if m and m.group(1) not in _CTRL_KW:
                 name = m.group(1)
                 end_ln = _brace_end(lines, idx)
-                syms.append((name, name, kind, lineno, end_ln, redact_secrets(sanitize_inline(line))[:240], ""))
+                syms.append((name, name, kind, lineno, end_ln, _clean_sig(line, already_redacted), ""))
                 if kind == "class":
                     active_classes.append((name, end_ln))
                 matched_top = True
@@ -562,11 +569,11 @@ def _extract_js_ts(text: str, lines: List[str]) -> Tuple[List[SymbolRow], List[T
                 mname = mm.group(1)
                 cls = active_classes[-1][0]
                 end_ln = _brace_end(lines, idx)
-                syms.append((mname, f"{cls}.{mname}", "method", lineno, end_ln, redact_secrets(sanitize_inline(line))[:240], ""))
+                syms.append((mname, f"{cls}.{mname}", "method", lineno, end_ln, _clean_sig(line, already_redacted), ""))
     return syms, imports
 
 
-def _extract_go(lines: List[str]) -> Tuple[List[SymbolRow], List[Tuple[str, str]]]:
+def _extract_go(lines: List[str], *, already_redacted: bool = False) -> Tuple[List[SymbolRow], List[Tuple[str, str]]]:
     syms: List[SymbolRow] = []
     imports: List[Tuple[str, str]] = []
     in_blk = False
@@ -589,22 +596,22 @@ def _extract_go(lines: List[str]) -> Tuple[List[SymbolRow], List[Tuple[str, str]
         mm = _GO_METHOD_RE.match(line)
         if mm:
             recv, mname = mm.group(1), mm.group(2)
-            syms.append((mname, f"{recv}.{mname}", "method", idx + 1, _brace_end(lines, idx), redact_secrets(sanitize_inline(line))[:240], ""))
+            syms.append((mname, f"{recv}.{mname}", "method", idx + 1, _brace_end(lines, idx), _clean_sig(line, already_redacted), ""))
             continue
         mf = _GO_FUNC_RE.match(line)
         if mf:
             fname = mf.group(1)
-            syms.append((fname, fname, "function", idx + 1, _brace_end(lines, idx), redact_secrets(sanitize_inline(line))[:240], ""))
+            syms.append((fname, fname, "function", idx + 1, _brace_end(lines, idx), _clean_sig(line, already_redacted), ""))
             continue
         mt = _GO_TYPE_RE.match(line)
         if mt:
             tname = mt.group(1)
             end_ln = _brace_end(lines, idx) if "{" in line else idx + 1
-            syms.append((tname, tname, "type", idx + 1, end_ln, redact_secrets(sanitize_inline(line))[:240], ""))
+            syms.append((tname, tname, "type", idx + 1, end_ln, _clean_sig(line, already_redacted), ""))
     return syms, imports
 
 
-def _extract_rust(lines: List[str]) -> Tuple[List[SymbolRow], List[Tuple[str, str]]]:
+def _extract_rust(lines: List[str], *, already_redacted: bool = False) -> Tuple[List[SymbolRow], List[Tuple[str, str]]]:
     syms: List[SymbolRow] = []
     imports = [(m.group(1), "use") for l in lines for m in [_RUST_USE.match(l)] if m]
     active_impls: List[Tuple[str, int]] = []
@@ -616,7 +623,7 @@ def _extract_rust(lines: List[str]) -> Tuple[List[SymbolRow], List[Tuple[str, st
         if mi:
             target = mi.group(1)
             end_ln = _brace_end(lines, idx)
-            syms.append((target, target, "impl", lineno, end_ln, redact_secrets(sanitize_inline(line))[:240], ""))
+            syms.append((target, target, "impl", lineno, end_ln, _clean_sig(line, already_redacted), ""))
             active_impls.append((target, end_ln))
             continue
         for kind, pat in _RUST_SYM:
@@ -626,9 +633,9 @@ def _extract_rust(lines: List[str]) -> Tuple[List[SymbolRow], List[Tuple[str, st
                 end_ln = _brace_end(lines, idx) if ("{" in line or kind == "function") else idx + 1
                 if kind == "function" and active_impls:
                     owner = active_impls[-1][0]
-                    syms.append((name, f"{owner}.{name}", "method", lineno, end_ln, redact_secrets(sanitize_inline(line))[:240], ""))
+                    syms.append((name, f"{owner}.{name}", "method", lineno, end_ln, _clean_sig(line, already_redacted), ""))
                 else:
-                    syms.append((name, name, kind, lineno, end_ln, redact_secrets(sanitize_inline(line))[:240], ""))
+                    syms.append((name, name, kind, lineno, end_ln, _clean_sig(line, already_redacted), ""))
                 break
     return syms, imports
 
@@ -669,7 +676,7 @@ def _find_c_func_body(lines: Sequence[str], start_idx: int, paren_col: int) -> O
     return None
 
 
-def _extract_c_like(lines: List[str]) -> Tuple[List[SymbolRow], List[Tuple[str, str]]]:
+def _extract_c_like(lines: List[str], *, already_redacted: bool = False) -> Tuple[List[SymbolRow], List[Tuple[str, str]]]:
     """Extract classes/structs/methods/functions (single- and multi-line) + `#include`/`import`/`using` edges."""
     syms: List[SymbolRow] = []
     imports: List[Tuple[str, str]] = []
@@ -696,19 +703,22 @@ def _extract_c_like(lines: List[str]) -> Tuple[List[SymbolRow], List[Tuple[str, 
         if stripped.startswith("#") or idx <= skip_until:
             continue
 
-        mc = _C_LIKE_TYPE_RE.match(line)
-        if mc and mc.group(1) not in _CTRL_KW:
-            code_part = line.split("//", 1)[0]
-            # Skip forward declarations like `struct Foo;` unless opening `{` follows on this or next line
-            if ";" in code_part and "{" not in code_part:
-                continue
-            has_open = "{" in code_part or (idx + 1 < len(lines) and "{" in lines[idx + 1].split("//", 1)[0])
-            if has_open:
-                brace_ln = idx if "{" in code_part else idx + 1
-                end_ln = _brace_end(lines, brace_ln)
-                syms.append((mc.group(1), mc.group(1), "class", idx + 1, end_ln, redact_secrets(sanitize_inline(line))[:240], ""))
-                continue
+        if any(kw in stripped for kw in _C_TYPE_KW_HINT):
+            mc = _C_LIKE_TYPE_RE.match(line)
+            if mc and mc.group(1) not in _CTRL_KW:
+                code_part = line.split("//", 1)[0]
+                # Skip forward declarations like `struct Foo;` unless opening `{` follows on this or next line
+                if ";" in code_part and "{" not in code_part:
+                    continue
+                has_open = "{" in code_part or (idx + 1 < len(lines) and "{" in lines[idx + 1].split("//", 1)[0])
+                if has_open:
+                    brace_ln = idx if "{" in code_part else idx + 1
+                    end_ln = _brace_end(lines, brace_ln)
+                    syms.append((mc.group(1), mc.group(1), "class", idx + 1, end_ln, _clean_sig(line, already_redacted), ""))
+                    continue
 
+        if "(" not in stripped or stripped.startswith(_C_SKIP_STMT_PREFIXES):
+            continue
         mf = _C_FUNC_HEAD_RE.match(line)
         if not mf:
             continue
@@ -734,13 +744,13 @@ def _extract_c_like(lines: List[str]) -> Tuple[List[SymbolRow], List[Tuple[str, 
         hdr_end_idx, brace_idx = found
         end_ln = _brace_end(lines, brace_idx)
         qual = raw_name.replace("::", ".")
-        syms.append((leaf, qual, "function", idx + 1, end_ln, redact_secrets(sanitize_inline(sig_line))[:240], ""))
+        syms.append((leaf, qual, "function", idx + 1, end_ln, _clean_sig(sig_line, already_redacted), ""))
         skip_until = hdr_end_idx
 
     return syms, imports
 
 
-def _extract_non_python(text: str, lang: str) -> Tuple[List[SymbolRow], List[Tuple[str, str]]]:
+def _extract_non_python(text: str, lang: str, *, already_redacted: bool = False) -> Tuple[List[SymbolRow], List[Tuple[str, str]]]:
     lines, syms, imports = text.splitlines(), [], []
     if lang in ("md", "mdx", "rst"):
         hd: List[Tuple[int, int, str]] = []
@@ -761,7 +771,7 @@ def _extract_non_python(text: str, lang: str) -> Tuple[List[SymbolRow], List[Tup
                 hd.append((i + 1, len(m.group(1)), sanitize_inline(m.group(2))))
         for i, (ln, lvl, title) in enumerate(hd):
             end = next((nln - 1 for nln, nlvl, _ in hd[i + 1 :] if nlvl <= lvl), len(lines))
-            ct = redact_secrets(title)
+            ct = title if already_redacted else redact_secrets(title)
             syms.append((ct[:80], ct[:120], f"h{lvl}", ln, max(ln, end), f"{'#' * lvl} {ct}"[:240], ""))
         return syms, imports
     if lang in ("json", "yaml", "yml", "toml"):
@@ -774,11 +784,11 @@ def _extract_non_python(text: str, lang: str) -> Tuple[List[SymbolRow], List[Tup
         return syms, imports
 
     if lang in ("js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue", "svelte", "astro"):
-        return _extract_js_ts(text, lines)
+        return _extract_js_ts(text, lines, already_redacted=already_redacted)
     if lang == "go":
-        return _extract_go(lines)
+        return _extract_go(lines, already_redacted=already_redacted)
     if lang == "rs":
-        return _extract_rust(lines)
+        return _extract_rust(lines, already_redacted=already_redacted)
     if lang == "rb":
         rb_pats = (
             ("class", re.compile(r"^\s*(?:class|module)\s+([A-Za-z_][\w:]*)")),
@@ -788,12 +798,12 @@ def _extract_non_python(text: str, lang: str) -> Tuple[List[SymbolRow], List[Tup
             for kind, pat in rb_pats:
                 m = pat.match(line)
                 if m and m.group(1) not in _CTRL_KW:
-                    syms.append((m.group(1), m.group(1), kind, idx + 1, _ruby_end(lines, idx), redact_secrets(sanitize_inline(line))[:240], ""))
+                    syms.append((m.group(1), m.group(1), kind, idx + 1, _ruby_end(lines, idx), _clean_sig(line, already_redacted), ""))
                     break
         return syms, imports
 
     if lang in _C_LIKE_LANGS:
-        return _extract_c_like(lines)
+        return _extract_c_like(lines, already_redacted=already_redacted)
     if lang in ("cmake", "cmakelists.txt"):
         for idx, line in enumerate(lines):
             mc = _CMAKE_SYM_RE.match(line)
@@ -801,7 +811,7 @@ def _extract_non_python(text: str, lang: str) -> Tuple[List[SymbolRow], List[Tup
                 kind = "function" if mc.group(1).lower() == "function" else "macro"
                 end_kw = f"end{kind}"
                 end_ln = next((j + 1 for j in range(idx + 1, min(len(lines), idx + 300)) if lines[j].lstrip().lower().startswith(end_kw)), idx + 1)
-                syms.append((mc.group(2), mc.group(2), kind, idx + 1, end_ln, redact_secrets(sanitize_inline(line))[:240], ""))
+                syms.append((mc.group(2), mc.group(2), kind, idx + 1, end_ln, _clean_sig(line, already_redacted), ""))
         return syms, imports
     if lang in ("sh", "bash", "zsh"):
         patterns = (("function", re.compile(r"^\s*(?:function\s+)?([A-Za-z_]\w*)\s*\(\)\s*\{")),)
@@ -809,32 +819,32 @@ def _extract_non_python(text: str, lang: str) -> Tuple[List[SymbolRow], List[Tup
             for kind, pat in patterns:
                 m = pat.match(line)
                 if m and m.group(1) not in _CTRL_KW:
-                    syms.append((m.group(1), m.group(1), kind, idx + 1, _brace_end(lines, idx), redact_secrets(sanitize_inline(line))[:240], ""))
+                    syms.append((m.group(1), m.group(1), kind, idx + 1, _brace_end(lines, idx), _clean_sig(line, already_redacted), ""))
                     break
     return syms, imports
 
 
-def extract_symbols_and_imports(text: str, lang: str) -> Tuple[List[SymbolRow], List[Tuple[str, str]]]:
+def extract_symbols_and_imports(text: str, lang: str, *, already_redacted: bool = False) -> Tuple[List[SymbolRow], List[Tuple[str, str]]]:
     if lang in ("py", "pyi"):
-        syms, imps, _ = _extract_python(text)
+        syms, imps, _ = _extract_python(text, already_redacted=already_redacted)
         return syms, imps
-    syms, imps = _extract_non_python(text, lang)
+    syms, imps = _extract_non_python(text, lang, already_redacted=already_redacted)
     ts_syms = _try_treesitter_extract(text, lang)
     return (ts_syms if ts_syms else syms), imps
 
 
-def extract_file_metadata(text: str, lang: str) -> Tuple[List[SymbolRow], List[Tuple[str, str]], str]:
+def extract_file_metadata(text: str, lang: str, *, already_redacted: bool = False) -> Tuple[List[SymbolRow], List[Tuple[str, str]], str]:
     """Single-pass extraction of symbols, imports, and summary (uses tree-sitter when installed, else stdlib)."""
     if lang in ("py", "pyi"):
-        syms, imps, mod_doc = _extract_python(text)
-        return syms, imps, make_summary(text, lang, syms, precomputed_py_doc=mod_doc)
-    syms, imps = _extract_non_python(text, lang)
+        syms, imps, mod_doc = _extract_python(text, already_redacted=already_redacted)
+        return syms, imps, make_summary(text, lang, syms, precomputed_py_doc=mod_doc, already_redacted=already_redacted)
+    syms, imps = _extract_non_python(text, lang, already_redacted=already_redacted)
     ts_syms = _try_treesitter_extract(text, lang)
     eff_syms = ts_syms if ts_syms else syms
-    return eff_syms, imps, make_summary(text, lang, eff_syms)
+    return eff_syms, imps, make_summary(text, lang, eff_syms, already_redacted=already_redacted)
 
 
-def make_summary(text: str, lang: str, syms: Sequence[SymbolRow], *, precomputed_py_doc: Optional[str] = None) -> str:
+def make_summary(text: str, lang: str, syms: Sequence[SymbolRow], *, precomputed_py_doc: Optional[str] = None, already_redacted: bool = False) -> str:
     lines = [x.strip() for x in text.splitlines() if x.strip()]
     if not lines:
         return f"Empty {lang} file."
@@ -848,15 +858,16 @@ def make_summary(text: str, lang: str, syms: Sequence[SymbolRow], *, precomputed
         if doc:
             first = sanitize_inline(" ".join(doc.strip().splitlines()[:2]))
             if first:
-                return redact_secrets(first)[:220]
+                return first[:220] if already_redacted else redact_secrets(first)[:220]
     if lang in ("md", "mdx"):
         for ln in lines[:15]:
             if ln.startswith("#"):
-                return redact_secrets(sanitize_inline(ln.lstrip("# ")))[:220]
+                return _clean_sig(ln.lstrip("# "), already_redacted, 220)
     cmts = [sanitize_inline(x.lstrip("#/* ")) for x in lines[:40] if x.startswith(("#", "//", "/*", "*")) and not x.startswith("#!")]
     cmts = [c for c in cmts if c and not c.startswith(("eslint", "type:"))][:2]
     if cmts:
-        return redact_secrets(" ".join(cmts))[:220]
+        joined = " ".join(cmts)
+        return joined[:220] if already_redacted else redact_secrets(joined)[:220]
     if syms:
         return f"{len(lines)} lines ({lang}); defines {', '.join(sanitize_inline(s[0]) for s in syms[:5])}"[:220]
     return f"{len(lines)} lines ({lang})"

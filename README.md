@@ -97,7 +97,7 @@ This repository ships `.claude-plugin/plugin.json` and `.claude-plugin/marketpla
 | **`--profile ide` (default)** | `local-context-index` + `adaptive-orchestration-handoff` | **~119 tok** | Everyday coding in Claude Code, Cursor, Codex, Gemini CLI, Antigravity, OpenCode, Windsurf, Copilot |
 | **`--profile full`** | Adds `prompt-cache-manager` | **~170 tok** | Custom Anthropic / OpenAI / Gemini / Bedrock API pipeline builders |
 
-- **`local-context-index`**: Incremental SQLite FTS5 index (schema v6 with external-content `files_fts`, CamelCase/snake_case/kebab-case splitting), allowlisted local toolchain capture (`CMakeCache.txt`, `local.properties`, `.venv`) into `PROJECT_MAP.md`, 1-turn `inspect`, static symbol **call graph**, monorepo alias resolution (`tsconfig.json`, `package.json` workspaces, `go.mod`), multi-target live `slice` (`a.py:foo b.py:10-40`), `diff-pack`, `trace-pack`, `tests-for`, and diff-aware `run` (80–95% log compression, preserved `git diff` file stats & hunks, and auto-sliced failing stacktraces).
+- **`local-context-index`**: Incremental SQLite FTS5 index (schema v6 with `COLLATE NOCASE` graph indexes, CamelCase/snake_case/kebab-case splitting, `mtime`+`size` fast-path, giant code files up to `2.5 MB`), allowlisted local toolchain capture (`CMakeCache.txt`, `local.properties`, `.venv`) into `PROJECT_MAP.md`, monorepo `--scope` maps, filtered/budgeted `outline`, 1-turn `inspect`, static symbol **call graph**, monorepo alias resolution (`tsconfig.json`, `package.json` workspaces, `go.mod`), multi-target live `slice` (`a.py:foo b.py:10-40`), `diff-pack`, `trace-pack`, `tests-for`, and diff-/delta-aware `run` (80–95% log compression, debug-loop failure deltas `[+new, unchanged, fixed]`, preserved `git diff` stats & hunks, and auto-sliced crashes).
 - **`adaptive-orchestration-handoff`**: Zero-friction `checkpoint` (`CHECKPOINT.md`), 1-call `session-start`/`brief`/`resume` with live SHA drift detection and local toolchain surfacing, ADRs (`DECISIONS.md`), anti-duplication dead-end memory, read-only IDE `audit` (Claude Code, Antigravity, Codex, Gemini, Cursor, OpenCode, Cline; separates disjoint chunked reads `chunked_files_count` from overlapping repeat-read waste), and `doctor` (always-on context bloat, duplicate manual rules, MCP schema tax, cache-busters & secret leaks). Optional subagent/pipeline routing in `route_task.py`.
 - **`prompt-cache-manager`** *(optional)*: L0/L1 prefix linting, provider cache payload builders (Anthropic, OpenAI Chat & Responses API, Gemini, Bedrock), and verified telemetry tracking.
 
@@ -133,13 +133,22 @@ python3 benchmarks/eval_llm_ab.py --mode live --model gpt-4o --format md
 
 > **Live API benchmark policy:** No live API numbers are hardcoded here until executed against live provider keys; run `--mode live` locally to record verified model-specific Pass@1, turn, cache-hit, and USD results.
 
-### Measured on `agent-efficiency` v2.2.1 (99 files, 814 symbols, Apple Silicon, Python 3.9+ stdlib)
+### Measured on `agent-efficiency` v2.3.0 (100 files, 826 symbols, Apple Silicon, Python 3.9+ stdlib)
 
 | Task | Naive Baseline | Disciplined (`rg` + 90L) | With `ae` | Reduction | Fidelity |
 |---|---:|---:|---:|---:|:---:|
-| Read 3 symbols across 3 files (`ae slice`) | 33,951 tok | 3,066 tok | **815 tok** | **-97.6%** vs naive · **-73.4%** vs `rg` | PASS |
+| Read 3 symbols across 3 files (`ae slice`) | 34,132 tok | 2,963 tok | **642 tok** | **-98.1%** vs naive · **-78.3%** vs `rg` | PASS |
 | Debug 181-test failure + failing file (`ae run` + `trace-pack`) | 13,583 tok | — | **309 tok** | **-97.7%** *(stops noise repeating every turn)* | PASS |
-| Index speed (99 files, Schema v6 external-content FTS5) | — | — | **1,316 ms** cold · **40.4 ms** inc · **3.9 ms** search | — | — |
+| Index speed (100 files, Schema v6 external-content FTS5) | — | — | **1,273 ms** cold · **34.6 ms** inc · **4.2 ms** search | — | — |
+
+### Large Open-Source Codebases & Monorepos (`v2.3.0`, Apple Silicon, Python 3.9+ stdlib)
+
+| Repository | Scale (Files / Syms / Calls) | `1-file edit` | `search` | `tests-for` | `callgraph` | Large-Repo Highlights |
+|---|---|---:|---:|---:|---:|---|
+| **`django/django`** (Python) | 4,312 / 39,185 / 101,502 | **855 ms** | **18.1 ms** | **50.9 ms** *(15 tests)* | **2.2 ms** | Compact `outline` capped (`3,795 -> 1,256 tok` or `--max-tokens 500`) |
+| **`vitejs/vite`** (TS monorepo) | 2,697 / 6,589 / 3,402 | **514 ms** | **11.9 ms** | **24.4 ms** *(15 tests)* | **1.8 ms** | `ae map --scope packages/vite/src/node`: **untruncated (~1,339 tok)** |
+| **`ggml-org/llama.cpp`** (C++/CUDA) | 4,170 / 37,464 / 89,785 | **806 ms** | **17.4 ms** | **46.1 ms** *(15 tests)* | **1.6 ms** | `llama-context.cpp` outline capped (`11,721 -> 1,336 tok`) |
+| **30,501-line C++ Vulkan renderer** | 1.51 MB / 442 syms | — | — | — | — | Indexed in 1.36 s (`2.5 MB` code cap); targeted `ae slice` **476 tok (-99.9%)** |
 
 ### Offline Deterministic 6-Task A/B Eval (`eval_llm_ab.py --mode mock`, Python + TypeScript)
 
@@ -182,15 +191,16 @@ ae doctor [--prune [--apply]] [--format card]   # Always-on bloat, duplicate rul
 ae savings [--days 7] [--statusline]            # Gross I/O token & USD savings receipt / statusline string
 
 # Minimal Code Context, Logs & Affected Tests
-ae index                                        # Incremental FTS5 + call-graph index + local toolchain capture
+ae index                                        # Incremental FTS5 + call-graph index (<=2.5 MB code) + toolchains
+ae map [--scope packages/vite/src/node]         # Cache-stable PROJECT_MAP.md (optional monorepo package scope)
 ae inspect "token refresh" [--max-tokens 1600]  # 1-turn search + outline + top symbol slices
 ae search "token refresh"                       # Finds refreshAccessToken via identifier splitting
-ae outline src/auth.py                          # Imports + symbol signatures & line ranges
+ae outline src/big.cpp [--filter Shadow] [--max-tokens 500] # Filtered & token-budgeted symbol outline
 ae slice a.py:foo b.py:Service.bar --with-header --max-tokens 1200
 ae deps src/auth.py --depth 2                   # Import blast radius (tsconfig / workspaces / go.mod)
 ae callgraph verify_token --depth 2 [--lsp]     # Symbol callers/callees (syntax name-matched, or type-checked via `--lsp`)
 ae tests-for                                    # Minimal affected test files + suggested runner cmd
-ae run [--verbose] -- pytest -q                 # Diff-aware log compression, fixture warnings & auto-sliced crashes
+ae run [--verbose] -- pytest -q                 # Diff-aware + debug-loop delta (`+new, unchanged, fixed`) & crash slices
 ae trace-pack --file err.log                    # Raw stacktrace -> exact in-repo failing slices
 ae diff-pack --base HEAD --budget-tokens 2500   # Budgeted diff + touched symbols + callers
 

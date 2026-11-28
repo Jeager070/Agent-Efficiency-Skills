@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agent-efficiency"
-version = "2.2.1"
+version = "2.3.0"
 description = "Zero-dependency local context index, log compression, session memory, context doctor, and lean MCP server for AI coding agents."
 readme = "README.md"
 license = { text = "MIT" }

@@ -348,9 +348,13 @@ def call_graph(
         db.close()
         return {"symbol": symbol, "direction": direction, "callers": [], "callees": [], "note": "Re-index repo to build schema v4 call graph."}
 
-    # Resolve target definitions
+    # Resolve target definitions using COLLATE NOCASE indexes
     defs = db.execute(
-        "SELECT path, name, qualified_name, line, end_line, signature FROM symbols WHERE LOWER(qualified_name)=LOWER(?) OR LOWER(name)=LOWER(?) ORDER BY CASE WHEN LOWER(qualified_name)=LOWER(?) THEN 0 ELSE 1 END, path, line LIMIT 10",
+        "SELECT path, name, qualified_name, line, end_line, signature FROM ("
+        "SELECT path, name, qualified_name, line, end_line, signature, 0 AS prio FROM symbols WHERE qualified_name=? COLLATE NOCASE "
+        "UNION ALL "
+        "SELECT path, name, qualified_name, line, end_line, signature, 1 AS prio FROM symbols WHERE name=? COLLATE NOCASE AND qualified_name!=? COLLATE NOCASE"
+        ") ORDER BY prio, path, line LIMIT 10",
         (norm, norm, norm),
     ).fetchall()
 
@@ -366,13 +370,21 @@ def call_graph(
             leaf = cq.rsplit(".", 1)[-1]
             if cp:
                 q_rows = db.execute(
-                    "SELECT DISTINCT src_path, src_symbol, line FROM calls WHERE (dst_path=? AND LOWER(dst_symbol)=LOWER(?)) OR (dst_path IS NULL AND LOWER(callee_name)=LOWER(?)) LIMIT ?",
-                    (cp, cq, leaf, limit),
+                    "SELECT DISTINCT src_path, src_symbol, line FROM calls WHERE dst_path=? AND dst_symbol=? COLLATE NOCASE LIMIT ?",
+                    (cp, cq, limit),
                 ).fetchall()
+                if len(q_rows) < limit:
+                    rem = limit - len(q_rows)
+                    q_rows.extend(
+                        db.execute(
+                            "SELECT DISTINCT src_path, src_symbol, line FROM calls WHERE dst_path IS NULL AND callee_name=? COLLATE NOCASE LIMIT ?",
+                            (leaf, rem),
+                        ).fetchall()
+                    )
             else:
                 q_rows = db.execute(
-                    "SELECT DISTINCT src_path, src_symbol, line FROM calls WHERE LOWER(dst_symbol)=LOWER(?) OR LOWER(callee_name)=LOWER(?) LIMIT ?",
-                    (cq, leaf, limit),
+                    "SELECT DISTINCT src_path, src_symbol, line FROM calls WHERE callee_name=? COLLATE NOCASE LIMIT ?",
+                    (leaf, limit),
                 ).fetchall()
             for sp, ss, ln in q_rows:
                 if (sp, ss) not in vis:
@@ -395,7 +407,7 @@ def call_graph(
             if d >= max_d:
                 continue
             q_rows = db.execute(
-                "SELECT DISTINCT callee_name, dst_path, dst_symbol, line FROM calls WHERE src_path=? AND LOWER(src_symbol)=LOWER(?) ORDER BY line LIMIT ?",
+                "SELECT DISTINCT callee_name, dst_path, dst_symbol, line FROM calls WHERE src_path=? AND src_symbol=? COLLATE NOCASE ORDER BY line LIMIT ?",
                 (cp, cq, limit),
             ).fetchall()
             for cname, dp, ds, ln in q_rows:

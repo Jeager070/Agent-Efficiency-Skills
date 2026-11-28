@@ -94,12 +94,12 @@ class TestV21MaxLevers(unittest.TestCase):
             self.assertIn("--ignore-files", fixes_blob)
 
     def test_version_2_2_0_synchronized(self):
-        self.assertIn('version = "2.2.1"', (ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        self.assertIn('__version__ = "2.2.1"', (ROOT / "agent_efficiency" / "__init__.py").read_text(encoding="utf-8"))
-        self.assertIn('AE_VERSION = "2.2.1"', (ROOT / "scripts" / "ae_cli.py").read_text(encoding="utf-8"))
-        self.assertIn('SERVER_VERSION = "2.2.1"', (ROOT / "mcp" / "server.py").read_text(encoding="utf-8"))
-        self.assertEqual(json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"], "2.2.1")
-        self.assertIn("## [2.2.1]", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
+        self.assertIn('version = "2.3.0"', (ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertIn('__version__ = "2.3.0"', (ROOT / "agent_efficiency" / "__init__.py").read_text(encoding="utf-8"))
+        self.assertIn('AE_VERSION = "2.3.0"', (ROOT / "scripts" / "ae_cli.py").read_text(encoding="utf-8"))
+        self.assertIn('SERVER_VERSION = "2.3.0"', (ROOT / "mcp" / "server.py").read_text(encoding="utf-8"))
+        self.assertEqual(json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"], "2.3.0")
+        self.assertIn("## [2.3.0]", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

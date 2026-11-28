@@ -35,7 +35,7 @@ import prompt_cache  # noqa: E402
 import route_task  # noqa: E402
 
 SERVER_NAME = "agent-efficiency"
-SERVER_VERSION = "2.2.1"
+SERVER_VERSION = "2.3.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
 
@@ -109,11 +109,11 @@ def _tool_spec(name: str, description: str, properties: Dict[str, Any], required
 TOOLS: List[Dict[str, Any]] = [
     # --- Context Index Tools ---
     _tool_spec("ae_index", "Incrementally index a local repository and build cache-stable PROJECT_MAP.md.", {"repo": {"type": "string"}, "force": {"type": "boolean"}, "map_budget_tokens": {"type": "integer"}}, ["repo"]),
-    _tool_spec("ae_map", "Return the compact, token-budgeted PROJECT_MAP.md for a repository.", {"repo": {"type": "string"}, "max_tokens": {"type": "integer"}}, ["repo"]),
+    _tool_spec("ae_map", "Return the compact, token-budgeted PROJECT_MAP.md for a repository (optionally scoped to a monorepo sub-path).", {"repo": {"type": "string"}, "max_tokens": {"type": "integer"}, "scope": {"type": "string"}}, ["repo"]),
     _tool_spec("ae_inspect", "1-turn search + file outline + top symbol slices within token budget.", {"repo": {"type": "string"}, "query": {"type": "string"}, "max_tokens": {"type": "integer"}, "lang": {"type": "string"}, "path_prefix": {"type": "string"}}, ["repo", "query"]),
     _tool_spec("ae_search", "Hybrid FTS5 BM25 + symbol search over the indexed repository.", {"repo": {"type": "string"}, "query": {"type": "string"}, "limit": {"type": "integer"}, "lang": {"type": "string"}, "path_prefix": {"type": "string"}, "max_tokens": {"type": "integer"}}, ["repo", "query"]),
     _tool_spec("ae_symbols", "Search extracted symbols across languages.", {"repo": {"type": "string"}, "pattern": {"type": "string"}, "path": {"type": "string"}, "kind": {"type": "string"}, "limit": {"type": "integer"}}, ["repo"]),
-    _tool_spec("ae_outline", "Return structural file outline (imports & symbol line ranges) without file body.", {"repo": {"type": "string"}, "path": {"type": "string"}}, ["repo", "path"]),
+    _tool_spec("ae_outline", "Return structural file outline (imports & symbol line ranges) without file body.", {"repo": {"type": "string"}, "path": {"type": "string"}, "filter": {"type": "string"}, "max_tokens": {"type": "integer"}}, ["repo", "path"]),
     _tool_spec("ae_slice", "Batch ALL needed symbols/line ranges in ONE call via targets=['a.cpp:10-50','a.cpp:120-160'] (never make multiple read_file calls).", {"repo": {"type": "string"}, "path": {"type": "string"}, "targets": {"type": "array", "items": {"type": "string"}}, "symbol": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"}, "context": {"type": "integer"}, "max_tokens": {"type": "integer"}, "with_header": {"type": "boolean"}}, ["repo"]),
     _tool_spec("ae_deps", "Inspect outgoing imports and incoming blast-radius dependents for a file.", {"repo": {"type": "string"}, "path": {"type": "string"}, "depth": {"type": "integer"}}, ["repo", "path"]),
     _tool_spec("ae_refs", "Find importers and code references to a symbol or file.", {"repo": {"type": "string"}, "target": {"type": "string"}, "limit": {"type": "integer"}}, ["repo", "target"]),
@@ -174,11 +174,10 @@ def _call_tool(name: str, args: Dict[str, Any]) -> Any:
         context_index.assert_not_symlink_artifact(mp, repo)
         if not mp.exists():
             context_index.index(repo, map_budget_tokens=args.get("max_tokens"))
-            return {"map": mp.read_text(encoding="utf-8")}
-        if args.get("max_tokens") is not None:
+        if args.get("max_tokens") is not None or args.get("scope"):
             db, _ = context_index.db_open(repo, read_only=True)
             try:
-                return {"map": context_index.build_project_map(repo, db, budget_tokens=int(args["max_tokens"]))}
+                return {"map": context_index.build_project_map(repo, db, budget_tokens=int(args.get("max_tokens") or context_index.DEFAULT_MAP_BUDGET_TOKENS), scope=args.get("scope"))}
             finally:
                 db.close()
         return {"map": mp.read_text(encoding="utf-8")}
@@ -198,7 +197,10 @@ def _call_tool(name: str, args: Dict[str, Any]) -> Any:
     if name == "ae_symbols":
         return context_index.list_symbols(Path(args["repo"]), args.get("pattern", ""), path_filter=args.get("path"), kind_filter=args.get("kind"), limit=int(args.get("limit", 30)))
     if name == "ae_outline":
-        return context_index.file_outline(Path(args["repo"]), args["path"])
+        eff_max_tok = args.get("max_tokens")
+        if eff_max_tok is None and _ACTIVE_OUTPUT_FORMAT == "compact":
+            eff_max_tok = 750
+        return context_index.file_outline(Path(args["repo"]), args["path"], pattern=args.get("filter"), max_tokens=eff_max_tok)
     if name == "ae_slice":
         wh = bool(args.get("with_header", False))
         eff_max_tok = args.get("max_tokens")
@@ -447,6 +449,8 @@ def _format_tool_output(tname: str, result: Any, output_format: Optional[str] = 
             lines = [f"{result['path']} ({result['lines']}L, ~{result['full_file_tokens_est']} tok -> ~{result['outline_tokens_est']} tok, -{result['token_savings_pct']}%)"]
             for s in result.get("symbols", []):
                 lines.append(f"  L{s['lines']} [{s['kind']}] {s['signature']}")
+            if result.get("truncated"):
+                lines.append(f"... [showing {result.get('shown_symbols', len(result.get('symbols', [])))}/{result.get('total_symbols', '?')} symbols; pass filter='...' to narrow]")
             return _cap_compact_output("\n".join(lines), eff_cap)
     if fmt == "compact" and tname == "ae_search" and isinstance(result, list):
         return _cap_compact_output(context_index._format_compact_search(result), eff_cap)

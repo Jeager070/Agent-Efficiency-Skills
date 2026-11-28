@@ -10,9 +10,9 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from _ae_core import estimate_tokens, git_cmd, is_within, normalize_rel_path, record_saving, redact_secrets, sanitize_inline
 from idx_db import db_open
-from idx_ignore import MAX_BYTES_DEFAULT, is_binary_bytes, is_ignored, load_ancestor_gitignore_rules, load_repo_config
+from idx_ignore import MAX_BYTES_DEFAULT, MAX_CODE_BYTES_DEFAULT, is_binary_bytes, is_ignored, load_ancestor_gitignore_rules, load_repo_config
 from idx_indexer import index
-from idx_parsers import extract_symbols_and_imports
+from idx_parsers import CODE_EXTS, extract_symbols_and_imports
 from idx_search import _GIT_REF_RE, call_graph, file_deps, git_changed, search, tokenize_query
 
 _PATH_RANGE_RE = re.compile(r"^(.+?):(\d+)(?:-(\d+))?$")
@@ -108,7 +108,13 @@ def _parse_slice_spec(
     return raw_path, start, end, symbol
 
 
-def file_outline(repo: Path, rel_path: str) -> Dict[str, Any]:
+def file_outline(
+    repo: Path,
+    rel_path: str,
+    *,
+    pattern: Optional[str] = None,
+    max_tokens: Optional[int] = None,
+) -> Dict[str, Any]:
     rel = normalize_rel_path(rel_path)
     db, _ = db_open(repo.resolve(), read_only=True)
     row = db.execute("SELECT language, lines, tokens_est, summary, imports_json FROM files WHERE path=?", (rel,)).fetchone()
@@ -118,11 +124,45 @@ def file_outline(repo: Path, rel_path: str) -> Dict[str, Any]:
     syms = db.execute("SELECT name, qualified_name, kind, line, end_line, signature, doc FROM symbols WHERE path=? ORDER BY line", (rel,)).fetchall()
     db.close()
     compact_imports = _compact_imports_list(json.loads(row[4]))[:30]
-    outline = {
+    total_syms = len(syms)
+    pat_low = pattern.strip().lower() if pattern else ""
+    if pat_low:
+        syms = [
+            s for s in syms
+            if pat_low in s[0].lower() or pat_low in s[1].lower() or pat_low in s[5].lower() or pat_low in s[2].lower()
+        ]
+    drop_doc = total_syms > 30
+    all_items = [
+        {
+            "name": s[0], "qualified_name": s[1], "kind": s[2], "lines": f"{s[3]}-{s[4]}",
+            "signature": redact_secrets(s[5])[:120],
+            "doc": "" if drop_doc else redact_secrets(s[6]),
+        }
+        for s in syms
+    ]
+    truncated = False
+    kept_items = all_items
+    if max_tokens is not None:
+        hdr_tok = estimate_tokens(f"{rel} ({row[1]}L, {len(compact_imports)} imports)\n{row[3]}\n")
+        rem = max(40, int(max_tokens) - hdr_tok)
+        kept_items = []
+        acc = 0
+        for item in all_items:
+            it_tok = estimate_tokens(f"  L{item['lines']} [{item['kind']}] {item['signature']} {item['doc']}\n")
+            if kept_items and acc + it_tok > rem:
+                truncated = True
+                break
+            kept_items.append(item)
+            acc += it_tok
+    outline: Dict[str, Any] = {
         "path": rel, "language": row[0], "lines": row[1], "full_file_tokens_est": row[2],
         "summary": row[3], "imports": compact_imports,
-        "symbols": [{"name": s[0], "qualified_name": s[1], "kind": s[2], "lines": f"{s[3]}-{s[4]}", "signature": redact_secrets(s[5]), "doc": redact_secrets(s[6])} for s in syms],
+        "symbols": kept_items,
     }
+    if pat_low or max_tokens is not None or truncated:
+        outline["total_symbols"] = total_syms
+        outline["shown_symbols"] = len(kept_items)
+        outline["truncated"] = truncated
     otok = estimate_tokens(json.dumps(outline, ensure_ascii=False))
     outline["outline_tokens_est"] = otok
     outline["token_savings_pct"] = round(max(0.0, (1.0 - otok / max(1, row[2])) * 100), 1)
@@ -175,7 +215,9 @@ def slice_file(
     if not disk_path.exists():
         raise SystemExit(f"File does not exist on disk: {rel}")
     st = disk_path.stat()
-    if not stat.S_ISREG(st.st_mode) or st.st_size > int(cfg.get("max_file_bytes", MAX_BYTES_DEFAULT)):
+    explicit_max = bool(cfg.get("_explicit_max_file_bytes", False))
+    slice_max_bytes = int(cfg["max_file_bytes"]) if explicit_max else (MAX_CODE_BYTES_DEFAULT if disk_path.suffix.lower() in CODE_EXTS else MAX_BYTES_DEFAULT)
+    if not stat.S_ISREG(st.st_mode) or st.st_size > slice_max_bytes:
         raise SystemExit(f"File is non-regular or exceeds max_file_bytes: {rel}")
 
     raw = disk_path.read_bytes()

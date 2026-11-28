@@ -443,6 +443,68 @@ def compress_command_output(
     }
 
 
+_SIG_PATTERNS = (
+    re.compile(r"^(?:FAILED|FAIL:|ERROR:)\s+([^\n]{2,120})"),
+    re.compile(r"^---\s+FAIL:\s+(\S+)"),
+    re.compile(r"^FAIL\s+(\S+)"),
+    re.compile(r"^test\s+(\S+)\s+\.\.\.\s+FAILED"),
+    re.compile(r"^([^\s:]+):(\d+)(?::\d+)?:\s*(?:fatal\s+)?error:\s*([^\n]{2,80})"),
+    re.compile(r"^((?:AssertionError|TypeError|ValueError|RuntimeError|KeyError|AttributeError):\s*[^\n]{0,80})"),
+)
+
+
+def _extract_failure_signatures(raw_text: str) -> List[str]:
+    cleaned = _strip_ansi_and_cr(raw_text)
+    sigs: List[str] = []
+    seen: set[str] = set()
+    for ln in cleaned.splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        sig: Optional[str] = None
+        for idx_p, pat in enumerate(_SIG_PATTERNS):
+            m = pat.match(s)
+            if m:
+                if idx_p == 4:
+                    sig = f"{Path(m.group(1)).name}:{m.group(3).strip()[:60]}"
+                else:
+                    sig = m.group(1).strip()[:100]
+                break
+        if sig and sig not in seen:
+            seen.add(sig)
+            sigs.append(sig)
+            if len(sigs) >= 50:
+                break
+    return sigs
+
+
+def _load_previous_cmd_log(repo: Path, cmd_display: str) -> Optional[Tuple[int, str]]:
+    repo_r = repo.resolve()
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", cmd_display)[:36].strip("_") or "cmd"
+    candidates: List[Path] = []
+    for sub in (".agent-state/logs", ".agent-index/logs"):
+        ldir = repo_r / sub
+        if ldir.is_dir() and not ldir.is_symlink() and is_within(ldir, repo_r):
+            candidates.extend(p for p in ldir.glob(f"*-{slug}.log") if p.is_file() and not p.is_symlink())
+    if not candidates:
+        return None
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    newest = candidates[0]
+    if not is_within(newest, repo_r):
+        return None
+    try:
+        raw = newest.read_bytes()[:524_288].decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    m_ec = re.search(r"^#\s*exit_code:\s*(-?\d+)", raw, re.MULTILINE)
+    if not m_ec:
+        return None
+    prev_ec = int(m_ec.group(1))
+    parts = raw.split("\n\n", 1)
+    body = parts[1] if len(parts) == 2 else raw
+    return prev_ec, body
+
+
 def _archive_full_log(repo: Path, cmd_display: str, exit_code: int, raw_text: str) -> Optional[str]:
     repo_r = repo.resolve()
     base_dir = (repo_r / ".agent-state") if (repo_r / ".agent-state").is_dir() else (repo_r / ".agent-index")
@@ -510,7 +572,35 @@ def run_compact(
     duration_ms = round((time.perf_counter() - t0) * 1000, 1)
 
     eff_budget = max(budget_tokens, 1600) if verbose and budget_tokens == 800 else (budget_tokens if verbose else min(budget_tokens, _DEFAULT_MAX_BUDGET_TOKENS))
+    prev_log = _load_previous_cmd_log(repo_r, cmd_display) if archive_log else None
     compact_txt, stats = compress_command_output(raw_out, exit_code, budget_tokens=eff_budget, repo=repo_r, verbose=verbose)
+    delta_info: Optional[Dict[str, Any]] = None
+    if prev_log is not None:
+        prev_ec, prev_body = prev_log
+        if exit_code != 0 and prev_ec != 0:
+            cur_sigs = _extract_failure_signatures(raw_out)
+            prev_sigs = _extract_failure_signatures(prev_body)
+            if cur_sigs or prev_sigs:
+                prev_set, cur_set = set(prev_sigs), set(cur_sigs)
+                new_f = [s for s in cur_sigs if s not in prev_set]
+                unchanged_f = [s for s in cur_sigs if s in prev_set]
+                fixed_f = [s for s in prev_sigs if s not in cur_set]
+                delta_info = {
+                    "new": new_f[:10], "unchanged": unchanged_f[:10], "fixed": fixed_f[:10],
+                    "new_count": len(new_f), "unchanged_count": len(unchanged_f), "fixed_count": len(fixed_f),
+                }
+                notes: List[str] = []
+                if fixed_f:
+                    notes.append("fixed: " + ", ".join(fixed_f[:2]))
+                if new_f:
+                    notes.append("new: " + ", ".join(new_f[:2]))
+                extra = f" ({'; '.join(notes)})" if notes else ""
+                banner = f"[delta vs prev run: +{len(new_f)} new, {len(unchanged_f)} unchanged, {len(fixed_f)} fixed{extra}]"
+                compact_txt = banner + "\n" + compact_txt
+        elif exit_code == 0 and prev_ec != 0:
+            prev_sigs = _extract_failure_signatures(prev_body)
+            delta_info = {"new_count": 0, "unchanged_count": 0, "fixed_count": len(prev_sigs), "recovered": True}
+            compact_txt = "[delta vs prev run: all previous failures fixed (exit 0)]\n" + compact_txt
     if exit_code == 0 and (stats.get("truncated") or str(stats.get("mode", "")).startswith("success_summary")) and re.search(r"\bgit\s+(?:diff|show)\b", cmd_display) and "ae_diff_pack" not in compact_txt:
         compact_txt = compact_txt.rstrip() + "\n[Tip: use ae_diff_pack / `ae diff-pack` for budgeted diffs instead of reading full_log]"
     log_rel = _archive_full_log(repo_r, cmd_display, exit_code, raw_out) if archive_log else None
@@ -542,6 +632,8 @@ def run_compact(
     if tp_data is not None:
         res["trace_pack"] = tp_data
         res["trace_slices_md"] = tp_md
+    if delta_info is not None:
+        res["delta"] = delta_info
     record_saving("run", stats["raw_tokens_est"], stats["compact_tokens_est"], repo=repo_r)
     return res
 

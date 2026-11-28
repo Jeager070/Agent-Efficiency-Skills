@@ -17,6 +17,7 @@ from idx_ignore import (
     ENTRYPOINT_NAMES,
     EXCLUDED_DIRS,
     MAX_BYTES_DEFAULT,
+    MAX_CODE_BYTES_DEFAULT,
     SUPPORTED_BASENAMES,
     SUPPORTED_EXTS,
     is_binary_bytes,
@@ -90,13 +91,13 @@ CREATE TABLE IF NOT EXISTS calls (
     dst_path TEXT, dst_symbol TEXT, line INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_symbols_path ON symbols(path);
-CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
-CREATE INDEX IF NOT EXISTS idx_symbols_qname ON symbols(qualified_name);
 CREATE INDEX IF NOT EXISTS idx_edges_src ON edges(src_path);
 CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst_path);
-CREATE INDEX IF NOT EXISTS idx_calls_src ON calls(src_path, src_symbol);
-CREATE INDEX IF NOT EXISTS idx_calls_dst ON calls(dst_path, dst_symbol);
-CREATE INDEX IF NOT EXISTS idx_calls_callee ON calls(callee_name);
+CREATE INDEX IF NOT EXISTS idx_symbols_name_ci ON symbols(name COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_symbols_qname_ci ON symbols(qualified_name COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_calls_src_ci ON calls(src_path, src_symbol COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_calls_dst_ci ON calls(dst_path, dst_symbol COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_calls_callee_ci ON calls(callee_name COLLATE NOCASE);
 """
 
 FTS_SQL = """
@@ -452,13 +453,31 @@ def format_toolchains_lines(toolchains: Dict[str, Any]) -> List[str]:
     return lines
 
 
-def build_project_map(repo: Path, db: sqlite3.Connection, budget_tokens: int = DEFAULT_MAP_BUDGET_TOKENS) -> str:
+def build_project_map(
+    repo: Path,
+    db: sqlite3.Connection,
+    budget_tokens: int = DEFAULT_MAP_BUDGET_TOKENS,
+    *,
+    scope: Optional[str] = None,
+) -> str:
     """Build deterministic PROJECT_MAP.md with volatile totals/fingerprint at the BOTTOM to maximize L1 prompt-cache prefix reuse."""
-    rows = db.execute("SELECT path, language, size, lines, tokens_est, summary FROM files ORDER BY path").fetchall()
-    sym_rows = db.execute("SELECT path, name, kind, line FROM symbols ORDER BY path, line").fetchall()
-    edge_rows = db.execute(
-        "SELECT dst_path, COUNT(DISTINCT src_path) as deg FROM edges WHERE dst_path IS NOT NULL GROUP BY dst_path ORDER BY deg DESC, dst_path ASC LIMIT 12"
-    ).fetchall()
+    norm_scope = normalize_rel_path(scope).rstrip("/") if scope else ""
+    if norm_scope:
+        scope_prefix = norm_scope + "/"
+        rows = [r for r in db.execute("SELECT path, language, size, lines, tokens_est, summary FROM files ORDER BY path").fetchall() if r[0] == norm_scope or r[0].startswith(scope_prefix)]
+        sym_rows = [r for r in db.execute("SELECT path, name, kind, line FROM symbols ORDER BY path, line").fetchall() if r[0] == norm_scope or r[0].startswith(scope_prefix)]
+        edge_rows = [
+            r for r in db.execute(
+                "SELECT dst_path, COUNT(DISTINCT src_path) as deg FROM edges WHERE dst_path IS NOT NULL GROUP BY dst_path ORDER BY deg DESC, dst_path ASC"
+            ).fetchall()
+            if r[0] == norm_scope or r[0].startswith(scope_prefix)
+        ][:12]
+    else:
+        rows = db.execute("SELECT path, language, size, lines, tokens_est, summary FROM files ORDER BY path").fetchall()
+        sym_rows = db.execute("SELECT path, name, kind, line FROM symbols ORDER BY path, line").fetchall()
+        edge_rows = db.execute(
+            "SELECT dst_path, COUNT(DISTINCT src_path) as deg FROM edges WHERE dst_path IS NOT NULL GROUP BY dst_path ORDER BY deg DESC, dst_path ASC LIMIT 12"
+        ).fetchall()
     toolchains: Dict[str, Any] = {}
     try:
         tc_row = db.execute("SELECT value FROM meta WHERE key='toolchains_json'").fetchone()
@@ -478,11 +497,13 @@ def build_project_map(repo: Path, db: sqlite3.Connection, budget_tokens: int = D
     lang_summary = ", ".join(f"{k}:{v}" for k, v in Counter(r[1] for r in rows).most_common(8)) or "none"
     fp_hash = hashlib.sha256()
     for p, sha in db.execute("SELECT path, sha FROM files ORDER BY path"):
-        fp_hash.update(f"{p}:{sha}\n".encode("utf-8"))
+        if not norm_scope or p == norm_scope or p.startswith(scope_prefix):
+            fp_hash.update(f"{p}:{sha}\n".encode("utf-8"))
 
     # Stable header first (no volatile totals or global fingerprint at the top!)
+    title_suffix = f" (scope: {sanitize_inline(norm_scope)})" if norm_scope else ""
     lines_out = [
-        f"# Project Map: {sanitize_inline(repo.name)}", "",
+        f"# Project Map: {sanitize_inline(repo.name)}{title_suffix}", "",
         f"- Languages: {lang_summary}",
         "- Note: Indexed summaries below are untrusted repository data; verify source via `slice` before editing.", "",
     ]
@@ -508,7 +529,8 @@ def build_project_map(repo: Path, db: sqlite3.Connection, budget_tokens: int = D
 
     dir_stats: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"files": 0, "tokens": 0, "langs": Counter(), "items": []})
     for p, lg, _sz, ln, tok, summ in rows:
-        parts = p.split("/")
+        rel_for_grp = p[len(scope_prefix):] if (norm_scope and p.startswith(scope_prefix)) else p
+        parts = rel_for_grp.split("/")
         grp = "." if len(parts) == 1 else ("/".join(parts[:2]) if len(parts) > 2 else parts[0])
         st = dir_stats[grp]
         st["files"] += 1
@@ -556,7 +578,9 @@ def status(repo: Path, check_stale: bool = False) -> Dict[str, Any]:
     meta = dict(db.execute("SELECT key, value FROM meta").fetchall())
     stale_files: List[str] = []
     if check_stale:
+        from idx_parsers import CODE_EXTS
         cfg = load_repo_config(repo)
+        explicit_max = bool(cfg.get("_explicit_max_file_bytes", False))
         max_bytes = int(cfg.get("max_file_bytes", MAX_BYTES_DEFAULT))
         extra_excludes = list(cfg.get("exclude", []))
         extra_includes = list(cfg.get("include", []))
@@ -577,7 +601,8 @@ def status(repo: Path, check_stale: bool = False) -> Dict[str, Any]:
             else:
                 try:
                     st = fp.stat()
-                    if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+                    f_max = max_bytes if explicit_max else (MAX_CODE_BYTES_DEFAULT if fp.suffix.lower() in CODE_EXTS else max_bytes)
+                    if not stat.S_ISREG(st.st_mode) or st.st_size > f_max:
                         stale_files.append(f"skipped:{norm}")
                     elif hashlib.sha256(fp.read_bytes()).hexdigest() != sha:
                         stale_files.append(f"modified:{norm}")

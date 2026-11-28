@@ -69,6 +69,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("map", help="Print compact PROJECT_MAP.md (indexes first if missing)")
     p.add_argument("repo", type=Path)
     p.add_argument("--max-tokens", type=int, default=None)
+    p.add_argument("--scope", default=None, help="Filter map to a monorepo sub-directory (e.g. packages/web)")
 
     p = sub.add_parser("search", help="Hybrid FTS5 BM25 + symbol + path search")
     p.add_argument("repo", type=Path)
@@ -98,6 +99,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("outline", help="Show structural file outline without implementation body")
     p.add_argument("repo", type=Path)
     p.add_argument("path")
+    p.add_argument("--filter", dest="pattern", default=None, help="Filter symbols by substring")
+    p.add_argument("--max-tokens", type=int, default=None, help="Cap outline output tokens")
     p.add_argument("--format", choices=["json", "compact"], default="json")
 
     p = sub.add_parser("slice", help="Read 1 or more symbol bodies or line ranges from disk (`a.py:foo b.py:10-40`)")
@@ -214,10 +217,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         assert_not_symlink_artifact(mp, repo)
         if not mp.exists():
             index(repo, map_budget_tokens=args.max_tokens)
-            print(mp.read_text(encoding="utf-8"), end="")
-        elif args.max_tokens is not None:
+        if args.max_tokens is not None or args.scope:
             db, _ = db_open(repo, read_only=True)
-            print(build_project_map(repo, db, budget_tokens=args.max_tokens), end="")
+            print(build_project_map(repo, db, budget_tokens=(args.max_tokens or DEFAULT_MAP_BUDGET_TOKENS), scope=args.scope), end="")
             db.close()
         else:
             print(mp.read_text(encoding="utf-8"), end="")
@@ -235,7 +237,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(json.dumps(syms, indent=2, ensure_ascii=False))
     elif args.cmd == "outline":
-        ol = file_outline(repo, args.path)
+        ol = file_outline(repo, args.path, pattern=args.pattern, max_tokens=args.max_tokens)
         if args.format == "compact":
             print(f"{ol['path']} ({ol['lines']}L, ~{ol['full_file_tokens_est']} tok → outline ~{ol['outline_tokens_est']} tok, -{ol['token_savings_pct']}%)")
             print(f"Summary: {ol['summary']}")
@@ -244,6 +246,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             for s in ol["symbols"]:
                 doc = f" — {s['doc']}" if s["doc"] else ""
                 print(f"  L{s['lines']} [{s['kind']}] {s['signature']}{doc}")
+            if ol.get("truncated"):
+                print(f"... [showing {ol.get('shown_symbols', len(ol['symbols']))}/{ol.get('total_symbols', '?')} symbols; use --filter <pattern> to narrow]")
         else:
             print(json.dumps(ol, indent=2, ensure_ascii=False))
     elif args.cmd == "slice":

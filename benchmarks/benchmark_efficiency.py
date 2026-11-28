@@ -377,7 +377,10 @@ def run_real_repo_benchmark(source_repo: Path) -> Dict[str, Any]:
         shutil.copytree(
             src_r,
             work,
-            ignore=shutil.ignore_patterns(".git", ".agent-index", ".agent-state", "dist", "__pycache__", "*.pyc", ".DS_Store", "node_modules", ".venv"),
+            ignore=shutil.ignore_patterns(
+                ".git", ".agent-index", ".agent-state", "dist", "__pycache__", "*.pyc", ".DS_Store",
+                "node_modules", ".venv", "build*", "out", "target", "*.bin", "*.gguf",
+            ),
         )
         t0 = time.perf_counter()
         idx_cold = context_index.index(work, auto_git_exclude=False)
@@ -392,7 +395,8 @@ def run_real_repo_benchmark(source_repo: Path) -> Dict[str, Any]:
         rows = db.execute(
             "SELECT f.path, f.tokens_est, s.qualified_name FROM files f "
             "JOIN symbols s ON s.path = f.path "
-            "WHERE f.language IN ('py','ts','tsx','js','go','rs','java') AND s.kind IN ('function','async_function','method') "
+            "WHERE f.language IN ('py','ts','tsx','js','go','rs','java','c','cpp','cc','h','hpp','cs','swift') "
+            "AND s.kind IN ('function','async_function','method') "
             "AND (s.end_line - s.line) BETWEEN 8 AND 60 "
             "GROUP BY f.path ORDER BY f.tokens_est DESC LIMIT 3"
         ).fetchall()
@@ -409,6 +413,10 @@ def run_real_repo_benchmark(source_repo: Path) -> Dict[str, Any]:
         query_seed = rows[0][2].split(".")[-1] if rows else "index"
         hits = context_index.search(work, query_seed, limit=4)
         search_ms = round((time.perf_counter() - t2) * 1000, 1)
+        t3 = time.perf_counter()
+        if targets:
+            context_index.find_affected_tests(work, [rows[0][0]])
+        tests_for_ms = round((time.perf_counter() - t3) * 1000, 1)
         ms = context_index.slice_many(work, targets, context=1) if targets else {"tokens_used_est": 0}
         ae_slice_tok = ms["tokens_used_est"]
 
@@ -452,6 +460,7 @@ def run_real_repo_benchmark(source_repo: Path) -> Dict[str, Any]:
                 "cold_index_ms": cold_ms,
                 "inc_index_ms": inc_ms,
                 "search_ms": search_ms,
+                "tests_for_ms": tests_for_ms,
             },
             "multi_symbol_read": {
                 "targets": targets,

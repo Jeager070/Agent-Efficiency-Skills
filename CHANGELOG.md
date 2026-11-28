@@ -2,6 +2,17 @@
 
 All notable changes to **AgentEfficiency Skills (`ae`)** are documented in this file.
 
+## [2.3.0] - 2026-11-28
+
+### Performance & Large-Repo Scaling
+- **C/C++ parser ReDoS fix & single-pass redaction (`idx_parsers.py`, `idx_indexer.py`):** Removed nested `\s` quantifier backtracking in `_C_LIKE_TYPE_RE`, added statement/keyword pre-filters in `_extract_c_like`, and skipped redundant per-symbol `redact_secrets()` calls when files are already redacted.
+- **Indexed case-insensitive graph queries (`idx_db.py`, `idx_trace.py`, `idx_search.py`):** Added `COLLATE NOCASE` indexes on `symbols` and `calls` and eliminated `LOWER()`/`OR` full-table scans in `tests-for` and `callgraph` (fixing multi-second/timeout scans on 4,000+ file repos).
+- **Stat fast-path & incremental edge/call updates (`idx_indexer.py`):** Skips SHA-256 re-hashing on unchanged files (`mtime` + `size` with 2s racy-stat guard) and updates `edges`/`calls` incrementally on <=50 modified files.
+- **Giant code file support (`idx_ignore.py`, `idx_indexer.py`, `idx_slice.py`):** Indexes code files up to `2.5 MB` (`MAX_CODE_BYTES_DEFAULT`) while capping SQLite-stored raw `content` at `350 KB` (`slice_file` reads live from disk).
+- **Filtered & budgeted `ae outline` (`idx_slice.py`, `context_index.py`, `mcp/server.py`):** Added `--filter` and `--max-tokens` (plus `ae_outline` compact default `max_tokens=750`).
+- **Monorepo scoped maps (`idx_db.py`, `context_index.py`, `mcp/server.py`):** Added `--scope` / `scope` to `ae map` / `ae_map` for focused sub-package maps.
+- **Debug-loop delta mode (`compact_run.py`):** `ae run` / `ae_run_compact` compares failure signatures against the previous archived run of the same command and prepends `[delta vs prev run: +N new, M unchanged, K fixed]` (or recovery notice on exit `0`).
+
 ## [2.2.1] - 2026-11-28
 
 ### Fixed & Improved

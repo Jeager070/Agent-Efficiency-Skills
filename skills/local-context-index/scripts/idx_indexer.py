@@ -31,6 +31,8 @@ from idx_ignore import (
     DEFAULT_MAP_BUDGET_TOKENS,
     EXCLUDED_DIRS,
     MAX_BYTES_DEFAULT,
+    MAX_CODE_BYTES_DEFAULT,
+    MAX_STORED_CONTENT_BYTES,
     SUPPORTED_BASENAMES,
     SUPPORTED_EXTS,
     GitIgnoreRule,
@@ -163,6 +165,7 @@ def index(
 
     extra_excludes = list(cfg.get("exclude", []))
     extra_includes = list(cfg.get("include", []))
+    explicit_max_bytes = bool(cfg.get("_explicit_max_file_bytes", False))
     max_bytes = int(cfg.get("max_file_bytes", MAX_BYTES_DEFAULT))
     eff_budget = int(map_budget_tokens if map_budget_tokens is not None else cfg.get("map_budget_tokens", DEFAULT_MAP_BUDGET_TOKENS))
     eff_gi = use_gitignore if use_gitignore is not None else bool(cfg.get("use_gitignore", True))
@@ -181,8 +184,16 @@ def index(
 
             seen: Set[str] = set()
             changed_paths: Set[str] = set()
+            added_paths: Set[str] = set()
             skipped_large: List[Dict[str, Any]] = []
             changed = unchanged = 0
+            now_wall = time.time()
+            existing_meta: Dict[str, Tuple[int, str, int, float]] = {}
+            if not force:
+                existing_meta = {
+                    r[0]: (int(r[1]), str(r[2]), int(r[3]), float(r[4]))
+                    for r in db.execute("SELECT path, id, sha, size, mtime FROM files")
+                }
             candidates, skipped = _iter_candidate_files(repo, eff_gi, extra_excludes, gi_rules, extra_includes)
 
             for rel, full in candidates:
@@ -224,18 +235,26 @@ def index(
                         except OSError:
                             skipped += 1
                             continue
-                if full.suffix.lower() not in SUPPORTED_EXTS and fname.lower() not in SUPPORTED_BASENAMES:
+                ext_low = full.suffix.lower()
+                if ext_low not in SUPPORTED_EXTS and fname.lower() not in SUPPORTED_BASENAMES:
                     skipped += 1
                     continue
+                file_max_bytes = max_bytes if explicit_max_bytes else (MAX_CODE_BYTES_DEFAULT if ext_low in CODE_EXTS else max_bytes)
                 try:
                     st = full.stat()
                     if not stat.S_ISREG(st.st_mode):
                         skipped += 1
                         continue
-                    if st.st_size > max_bytes:
+                    if st.st_size > file_max_bytes:
                         skipped += 1
                         skipped_large.append({"path": rel, "bytes": st.st_size, "reason": "exceeds_max_file_bytes"})
                         continue
+                    if not force and rel in existing_meta:
+                        _oid, _osha, old_size, old_mtime = existing_meta[rel]
+                        if st.st_size == old_size and abs(st.st_mtime - old_mtime) < 1e-6 and (now_wall - st.st_mtime) > 2.0:
+                            seen.add(rel)
+                            unchanged += 1
+                            continue
                     raw = full.read_bytes()
                 except OSError:
                     skipped += 1
@@ -255,21 +274,25 @@ def index(
                     (rel,),
                 ).fetchone()
                 if old_row and old_row[1] == digest and not force:
+                    db.execute("UPDATE files SET mtime=? WHERE id=?", (st.st_mtime, old_row[0]))
                     unchanged += 1
                     continue
 
                 content = redact_secrets(raw.decode("utf-8", errors="replace"))
-                lang = full.suffix.lower().lstrip(".") or full.name.lower()
+                lang = ext_low.lstrip(".") or fname.lower()
                 line_count = content.count("\n") + (1 if content and not content.endswith("\n") else 0)
-                syms, raw_imports, summary = extract_file_metadata(content, lang)
+                syms, raw_imports, summary = extract_file_metadata(content, lang, already_redacted=True)
                 raw_calls = extract_calls(content, lang, syms)
                 sym_text = " ".join(f"{s[0]} {s[1]} {s[5]}" for s in syms)
                 file_ident = split_identifier_tokens(f"{rel} {sym_text} {content}", max_tokens=2000)
+                stored_content = content if len(raw) <= MAX_STORED_CONTENT_BYTES else content[:65_536]
 
                 if old_row or force:
                     db.execute("DELETE FROM symbols WHERE path=?", (rel,))
                     if not force:
                         db.execute("DELETE FROM calls WHERE src_path=?", (rel,))
+                else:
+                    added_paths.add(rel)
                 if has_fts and old_row and not force:
                     fts_delete_file(db, old_row[0], rel, old_row[2], old_row[3], old_row[4], old_row[5])
                     db.execute("DELETE FROM symbols_fts WHERE path=?", (rel,))
@@ -278,7 +301,7 @@ def index(
                 cur = db.execute(
                     "INSERT OR REPLACE INTO files(path, sha, size, lines, tokens_est, mtime, language, summary, imports_json, content, symbols_text, ident_tokens) "
                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (rel, digest, len(raw), line_count, estimate_tokens(content), st.st_mtime, lang, summary, json.dumps(dedup_imps, ensure_ascii=False), content, sym_text, file_ident),
+                    (rel, digest, len(raw), line_count, estimate_tokens(content), st.st_mtime, lang, summary, json.dumps(dedup_imps, ensure_ascii=False), stored_content, sym_text, file_ident),
                 )
                 new_rowid = int(cur.lastrowid)
                 if syms:
@@ -286,7 +309,7 @@ def index(
                 if raw_calls:
                     db.executemany("INSERT INTO calls(src_path, src_symbol, callee_name, dst_path, dst_symbol, line) VALUES(?,?,?,NULL,NULL,?)", [(rel, sq, cn, ln) for sq, cn, ln in raw_calls])
                 if has_fts:
-                    fts_insert_file(db, new_rowid, rel, summary, sym_text, content, file_ident)
+                    fts_insert_file(db, new_rowid, rel, summary, sym_text, stored_content, file_ident)
                     if syms:
                         db.executemany(
                             "INSERT INTO symbols_fts(path, name, qualified_name, kind, signature, doc, ident_tokens) VALUES(?,?,?,?,?,?,?)",
@@ -315,8 +338,15 @@ def index(
                 for p in seen:
                     if Path(p).suffix.lower() in CODE_EXTS:
                         stem_idx[Path(p).stem].append(p)
-                db.execute("DELETE FROM edges")
-                for p, imp_json in db.execute("SELECT path, imports_json FROM files").fetchall():
+                inc_only = not force and not removed and not added_paths and 0 < len(changed_paths) <= 50
+                if inc_only:
+                    ph = ",".join("?" for _ in changed_paths)
+                    db.execute(f"DELETE FROM edges WHERE src_path IN ({ph})", list(changed_paths))
+                    edge_src_rows = db.execute(f"SELECT path, imports_json FROM files WHERE path IN ({ph})", list(changed_paths)).fetchall()
+                else:
+                    db.execute("DELETE FROM edges")
+                    edge_src_rows = db.execute("SELECT path, imports_json FROM files").fetchall()
+                for p, imp_json in edge_src_rows:
                     try:
                         imps = json.loads(imp_json)
                     except Exception:
@@ -333,7 +363,7 @@ def index(
                             batch.append((p, raw_imp, dst, "import"))
                     if batch:
                         db.executemany("INSERT INTO edges(src_path, dst_raw, dst_path, kind) VALUES(?,?,?,?)", batch)
-                _resolve_call_targets(db, changed_paths, rebuild_all=True)
+                _resolve_call_targets(db, changed_paths, rebuild_all=(not inc_only))
 
             total_files = db.execute("SELECT COUNT(*) FROM files").fetchone()[0]
             total_symbols = db.execute("SELECT COUNT(*) FROM symbols").fetchone()[0]
@@ -367,7 +397,7 @@ def index(
                     map_updated = True
 
             if not cfg_path.exists() and not cfg_path.is_symlink():
-                init_cfg = {k: v for k, v in cfg.items() if k != "max_file_bytes"}
+                init_cfg = {k: v for k, v in cfg.items() if k not in ("max_file_bytes", "_explicit_max_file_bytes")}
                 atomic_write_text(cfg_path, json.dumps(init_cfg, indent=2) + "\n")
         finally:
             db.close()

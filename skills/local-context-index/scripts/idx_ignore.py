@@ -9,6 +9,8 @@ from typing import Any, Dict, List, Sequence, Set, Tuple
 from _ae_core import HARD_SECRET_PATH_RE, is_secret_path, is_within, normalize_rel_path
 
 MAX_BYTES_DEFAULT = 350_000
+MAX_CODE_BYTES_DEFAULT = 2_500_000  # Allow large source files (e.g., 30k-line C++/TS) for symbol/outline/slice indexing
+MAX_STORED_CONTENT_BYTES = 350_000  # Cap raw content stored in SQLite for giant code files (slice reads live from disk)
 DATA_DUMP_MAX_BYTES = 100_000
 DATA_DUMP_EXTS: Set[str] = {".json", ".csv", ".txt", ".xml"}
 CONTEXT_TRAP_EXTS: Set[str] = {".spv", ".bin", ".o", ".obj", ".a", ".dylib", ".so", ".dll", ".exe", ".map"}
@@ -153,6 +155,8 @@ def load_repo_config(repo: Path) -> Dict[str, Any]:
                 ):
                     loaded = dict(loaded)
                     loaded["max_file_bytes"] = 4_000_000
+                if "max_file_bytes" in loaded:
+                    cfg["_explicit_max_file_bytes"] = True
                 cfg.update(loaded)
         except Exception:
             pass

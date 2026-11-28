@@ -473,20 +473,34 @@ def find_affected_tests(
         ).fetchall()
 
         if has_calls and changed_syms:
-            vis_cg = {(p, q) for p, _n, q in changed_syms}
-            front_cg = [(p, n, q, 0) for p, n, q in changed_syms]
-            while front_cg:
+            # Prioritize non-dunder public symbols and cap BFS work on huge repos
+            ordered_syms = sorted(changed_syms, key=lambda r: (1 if r[1].startswith("_") else 0, r[0], r[2]))[:40]
+            vis_cg = {(p, q) for p, _n, q in ordered_syms}
+            front_cg = [(p, n, q, 0) for p, n, q in ordered_syms]
+            cg_steps = 0
+            while front_cg and cg_steps < 160:
                 cp, cn, cq, d = front_cg.pop(0)
                 if d >= max(1, depth):
                     continue
+                cg_steps += 1
                 q_rows = db.execute(
-                    "SELECT DISTINCT src_path, src_symbol FROM calls WHERE (dst_path=? AND LOWER(dst_symbol)=LOWER(?)) OR (dst_path IS NULL AND LOWER(callee_name)=LOWER(?)) LIMIT 60",
-                    (cp, cq, cn),
+                    "SELECT DISTINCT src_path, src_symbol FROM calls WHERE dst_path=? AND dst_symbol=? COLLATE NOCASE LIMIT 40",
+                    (cp, cq),
                 ).fetchall()
+                if len(q_rows) < 40:
+                    rem_lim = 40 - len(q_rows)
+                    seen_q = set(q_rows)
+                    for row_u in db.execute(
+                        "SELECT DISTINCT src_path, src_symbol FROM calls WHERE dst_path IS NULL AND callee_name=? COLLATE NOCASE LIMIT ?",
+                        (cn, rem_lim),
+                    ):
+                        if row_u not in seen_q:
+                            q_rows.append(row_u)
+                            seen_q.add(row_u)
                 for sp, ss in q_rows:
                     if sp in test_set:
                         _add(sp, round(45.0 / (d + 1), 1), f"calls {cq} (d={d + 1})")
-                    if (sp, ss) not in vis_cg:
+                    if (sp, ss) not in vis_cg and len(vis_cg) < 320:
                         vis_cg.add((sp, ss))
                         front_cg.append((sp, ss.rsplit(".", 1)[-1], ss, d + 1))
 
