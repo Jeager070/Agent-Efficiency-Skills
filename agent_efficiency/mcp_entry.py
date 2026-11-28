@@ -1,4 +1,4 @@
-"""Console script entrypoint for `ae-mcp` (defaults to lean 7-tool `--profile core`)."""
+"""Console script entrypoint for `ae-mcp` (defaults to lean 8-tool `--profile core`)."""
 from __future__ import annotations
 
 import os

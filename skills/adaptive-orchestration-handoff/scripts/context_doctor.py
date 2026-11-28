@@ -669,7 +669,7 @@ def run_doctor(
         findings.append({
             "severity": "high",
             "area": "mcp",
-            "message": "AgentEfficiency MCP is configured with `full` (39 tools, ~3.4k tok/turn) instead of lean `core` (7 tools, ~550 tok/turn).",
+            "message": "AgentEfficiency MCP is configured with `full` (40 tools, ~3.4k tok/turn) instead of lean `core` (8 tools, <850 tok/turn).",
             "fix": "Switch MCP args to `--profile core` (saves ~2.8k schema tokens EVERY turn).",
         })
 

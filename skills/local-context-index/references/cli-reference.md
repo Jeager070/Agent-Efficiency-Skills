@@ -10,14 +10,14 @@
 ## Artifacts & Storage
 
 Stored in `<repo>/.agent-index/` (keep gitignored):
-- `index.sqlite3` — WAL-mode SQLite database (schema v5, locked via `.index.lock`, auto-recovers on corruption) containing `files`, `symbols`, `edges`, `calls`, `meta`, plus FTS5 virtual tables `files_fts` and `symbols_fts` with automatic CamelCase/snake_case/kebab-case `ident_tokens` splitting.
+- `index.sqlite3` — WAL-mode SQLite database (schema v6, locked via `.index.lock`, auto-recovers on corruption) containing `files`, `symbols`, `edges`, `calls`, `meta`, plus external-content FTS5 virtual table `files_fts` (`content='files'`) and `symbols_fts` with automatic CamelCase/snake_case/kebab-case `ident_tokens` splitting.
 - `PROJECT_MAP.md` — Deterministic, token-budgeted overview (entrypoints, central hub modules, directory rollups, and `## Index Metadata` footer at the bottom so single-file edits preserve upper L1 prompt-cache sections).
 - `config.json` — Optional per-repo overrides:
   ```json
   {
     "exclude": ["generated/*", "*.snap"],
     "include": ["dist/public-types.d.ts"],
-    "max_file_bytes": 4000000,
+    "max_file_bytes": 350000,
     "map_budget_tokens": 1500,
     "use_gitignore": true
   }

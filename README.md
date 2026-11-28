@@ -78,7 +78,7 @@ This repository ships `.claude-plugin/plugin.json` and `.claude-plugin/marketpla
 2. **Safe-by-default `PreToolUse` / `BeforeTool` hook** ([scripts/pretool_hook.py](scripts/pretool_hook.py)):
    - **Default (`--mode hint`):** Never rewrites commands silently. Adds a concise non-blocking tip on noisy test/build runs and nudges when the agent is about to re-read an unchanged >150-line file in full.
    - **Explicit opt-in (`ae init --auto-wrap` / `--mode rewrite`):** Transparently wraps *only* simple, pipe-free, non-interactive test/build commands (`pytest`, `npm test`, `cargo test`, `go test`, `vitest`, `tsc`, etc.) through `ae run`. Commands with pipes (`|`), redirects (`>`), chains (`&&`/`;`), subshells, complex env prefixes, or interactive/watch flags (`-i`, `--pdb`, `--watch`, `-w`) are **never** touched.
-3. **Lean 7-tool MCP Core Profile (`--profile core`):** Full 39-tool MCP servers cost **~3,274 schema tokens every turn**. `ae init --mcp` and `setup_hooks.py mcp-config` default to `--profile core` (**7 tools, ~622–637 tokens — −81% schema tax**).
+3. **Lean 8-tool MCP Core Profile (`--profile core`):** Full 40-tool MCP servers cost **~3,350 schema tokens every turn**. `ae init --mcp` and `ae mcp --profile core` default to `--profile core` (**8 tools including `ae_inspect`, <850 schema tokens**).
 4. **Live Savings Counter, Actionable Doctor & Clean Rollback:** Every `ae run`, `ae slice`, and `ae outline` logs gross local I/O savings (`ae savings --statusline`); `ae doctor` lists the **Top 10 heaviest skills with exact paths** and archives unused bloat safely (`ae doctor --prune --apply`); `ae install-status` and `ae uninstall` inspect and cleanly remove every installed component.
    ```text
    ae: -142.3k tok (-86%, ~$0.43 saved / 7d)
@@ -93,7 +93,7 @@ This repository ships `.claude-plugin/plugin.json` and `.claude-plugin/marketpla
 | **`--profile ide` (default)** | `local-context-index` + `adaptive-orchestration-handoff` | **~119 tok** | Everyday coding in Claude Code, Cursor, Codex, Gemini CLI, Antigravity, OpenCode, Windsurf, Copilot |
 | **`--profile full`** | Adds `prompt-cache-manager` | **~170 tok** | Custom Anthropic / OpenAI / Gemini / Bedrock API pipeline builders |
 
-- **`local-context-index`**: Incremental SQLite FTS5 index (schema v5, CamelCase/snake_case/kebab-case splitting), static symbol **call graph**, monorepo alias resolution (`tsconfig.json`, `package.json` workspaces, `go.mod`), multi-target live `slice` (`a.py:foo b.py:10-40`), `diff-pack`, `trace-pack`, `tests-for`, and `run` (80–95% log compression + auto-sliced failing stacktraces).
+- **`local-context-index`**: Incremental SQLite FTS5 index (schema v6 with external-content `files_fts`, CamelCase/snake_case/kebab-case splitting), 1-turn `inspect`, static symbol **call graph**, monorepo alias resolution (`tsconfig.json`, `package.json` workspaces, `go.mod`), multi-target live `slice` (`a.py:foo b.py:10-40`), `diff-pack`, `trace-pack`, `tests-for`, and `run` (80–95% log compression + auto-sliced failing stacktraces).
 - **`adaptive-orchestration-handoff`**: Zero-friction `checkpoint` (`CHECKPOINT.md`), 1-call `session-start`/`brief` with live SHA drift detection, ADRs (`DECISIONS.md`), anti-duplication dead-end memory, read-only IDE `audit` (Claude Code, Antigravity, Codex, Gemini, Cursor, OpenCode, Cline), and `doctor` (always-on context bloat, MCP schema tax, cache-busters & secret leaks). Optional subagent/pipeline routing in `route_task.py`.
 - **`prompt-cache-manager`** *(optional)*: L0/L1 prefix linting, provider cache payload builders (Anthropic, OpenAI Chat & Responses API, Gemini, Bedrock), and verified telemetry tracking.
 
@@ -195,7 +195,7 @@ python3 scripts/setup_hooks.py git /path/to/repo
 python3 scripts/setup_hooks.py runtime /path/to/repo --client claude --write
 python3 scripts/setup_hooks.py runtime /path/to/repo --client claude --auto-wrap --write
 
-# Print lean 7-tool MCP config (~622 schema tok vs ~3,274 for --profile full):
+# Print lean 8-tool MCP config (<850 schema tok vs ~3,350 for --profile full):
 python3 scripts/setup_hooks.py mcp-config --client claude --profile core
 python3 mcp/server.py --profile core --list-tools
 ```
@@ -213,6 +213,8 @@ python3 mcp/server.py --profile core --list-tools
   - **Core engine (runtime-agnostic):** `ae index`, `search`, `outline`, `slice`, `deps`, `callgraph`, `tests-for`, `run`, `trace-pack`, `diff-pack`, `doctor`, `checkpoint`, `brief` depend only on local files + Git and never break from IDE format changes.
   - **Tier 1 (CI fixture-verified adapters):** Transcript parsers & hooks for **Claude Code**, **Gemini CLI / Antigravity**, and **Codex**.
   - **Tier 2 (Best-effort / community adapters):** **Cursor**, **OpenCode**, **Windsurf**, **Copilot**, **Cline** (path mappings + best-effort `ae audit` parsers). If any client changes its log schema, `ae audit` surfaces an explicit **Schema-Drift Warning** instead of silently reporting zero usage.
+- **Parser & Type-Graph Boundaries:** Python uses stdlib `ast`; JS/TS/Go/Rust/C++ use regex/brace heuristics unless `agent-efficiency[ast]` (`tree-sitter`) is installed. Static symbol graphs do not perform cross-module type inference — run `ae callgraph <sym> --lsp` (opt-in `pyright`/`tsserver`/`rust-analyzer`/`gopls`) when full semantic resolution is needed.
+- **Auditable Hooks & Read-Only Audit:** Both [scripts/ae_gate.py](scripts/ae_gate.py) and [scripts/pretool_hook.py](scripts/pretool_hook.py) are short, stdlib-only scripts with zero network calls that only inspect tool metadata and return JSON `allow`/`deny` (or rewrite) decisions; `ae audit` reads local logs strictly read-only with secret redaction.
 
 ## Parser Fidelity, Trust & Safety Guarantees
 

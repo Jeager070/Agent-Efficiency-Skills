@@ -388,9 +388,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_r.add_argument("--auto-wrap", action="store_true", help="Opt-in: allow PreToolUse hook to transparently rewrite simple pipe-free test/build commands via `ae run`")
     p_r.add_argument("--write", action="store_true", help="Non-destructively merge into the target settings JSON file")
 
-    p_m = sub.add_parser("mcp-config", help="Print ready-to-paste MCP server JSON config (defaults to lean 7-tool `core` profile)")
+    p_m = sub.add_parser("mcp-config", help="Print ready-to-paste MCP server JSON config (defaults to lean 8-tool `core` profile)")
     p_m.add_argument("--client", choices=["generic", "claude", "cursor", "gemini", "codex", "antigravity"], default="generic")
-    p_m.add_argument("--profile", choices=["core", "ide", "full"], default="core", help="Tool profile: core (7 tools, ~87%% smaller schema), ide (14 tools), or full (39 tools)")
+    p_m.add_argument("--profile", choices=["core", "ide", "full"], default="core", help="Tool profile: core (8 tools, <850 tok schema), ide (15 tools), or full (40 tools)")
     p_m.add_argument("--server-path", type=Path, default=None)
     p_m.add_argument("--skills-dir", type=Path, default=None)
 

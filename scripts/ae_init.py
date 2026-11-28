@@ -3,8 +3,8 @@
 
 Auto-detects installed coding agents (Claude Code, Gemini/Antigravity, Codex, Cursor, OpenCode,
 Windsurf, Copilot, generic ~/.agents), installs skills + short `ae` CLI + non-destructive workflow
-rules, optionally configures repo hooks (hint-only by default; opt-in `--auto-wrap`) and lean
-7-tool MCP server (`--mcp --mcp-profile core`), and builds the initial repo index.
+rules, optionally configures repo hooks (hint-only by default; opt-in `--auto-wrap` / `--enforce`) and lean
+8-tool MCP server (`--mcp --mcp-profile core`), and builds the initial repo index.
 """
 from __future__ import annotations
 
@@ -260,7 +260,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--enforce", action="store_true", help="Deterministic v2.0 enforcement: install MCP (--profile core), PreToolUse gate hook (ae_gate.py), and hard workflow rules")
     ap.add_argument("--git-hooks", action="store_true", help="Install worktree-aware Git post-commit/checkout/merge auto-reindex hooks")
     ap.add_argument("--mcp", action="store_true", help="Install standalone MCP server and print lean `--profile core` config")
-    ap.add_argument("--mcp-profile", choices=["core", "ide", "full"], default="core", help="MCP tool profile when --mcp is set (default: core = 7 tools)")
+    ap.add_argument("--mcp-profile", choices=["core", "ide", "full"], default="core", help="MCP tool profile when --mcp is set (default: core = 8 tools)")
     ap.add_argument("--no-cli", action="store_true", help="Skip installing ~/.local/bin/ae")
     ap.add_argument("--no-rules", action="store_true", help="Skip merging 6-line workflow rules into CLAUDE.md/GEMINI.md/AGENTS.md/Cursor .mdc")
     ap.add_argument("--no-index", action="store_true", help="Skip building initial repository index")

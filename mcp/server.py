@@ -500,7 +500,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--profile",
         choices=sorted(TOOL_PROFILES.keys()),
         default=None,
-        help="Tool profile: 'core' (7 lean tools, lowest schema token tax), 'ide' (14 tools), or 'full' (39 tools)",
+        help="Tool profile: 'core' (8 lean tools, lowest schema token tax), 'ide' (15 tools), or 'full' (40 tools)",
     )
     ap.add_argument("--list-tools", action="store_true", help="Print exposed MCP tools as JSON and exit")
     args = ap.parse_args(argv)
