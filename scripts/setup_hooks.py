@@ -27,6 +27,30 @@ INSTALLED_GATE_DEFAULT = Path.home() / ".agent-efficiency" / "hooks" / "ae_gate.
 MARKER_START = "# >>> AgentEfficiency >>>"
 MARKER_END = "# <<< AgentEfficiency <<<"
 GIT_HOOK_NAMES = ("post-commit", "post-checkout", "post-merge")
+IDE_IGNORE_FILES = (".geminiignore", ".claudeignore", ".cursorignore")
+_IDE_IGNORE_PATTERNS = (
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "Cargo.lock",
+    "poetry.lock",
+    "uv.lock",
+    "*.min.js",
+    "*.min.css",
+    "*.js.map",
+    "*.css.map",
+    "*.spv",
+    "*.bin",
+    "dist/",
+    "build/",
+    "out/",
+    "target/",
+    "node_modules/",
+    ".next/",
+    "cmake-build-*/",
+    ".agent-index/",
+    ".agent-state/",
+)
 _EMPTY_SHEBANGS = {"", "#!/bin/sh", "#!/bin/bash", "#!/usr/bin/env sh", "#!/usr/bin/env bash", "#!/usr/bin/env zsh"}
 
 
@@ -139,6 +163,56 @@ def manage_git_hooks(repo: Path, *, remove: bool = False, dry_run: bool = False,
         actions.append({"hook": hname, "action": f"{'would_' if dry_run else ''}{act}", "path": str(hpath)})
 
     return {"repo": str(repo), "hooks_dir": str(hooks_dir), "dry_run": dry_run, "actions": actions}
+
+
+def manage_ide_ignore_files(
+    repo: Path,
+    *,
+    files: Sequence[str] = IDE_IGNORE_FILES,
+    remove: bool = False,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Idempotently manage `# >>> AgentEfficiency >>>` blocks in `.geminiignore`, `.claudeignore`, and `.cursorignore`."""
+    repo_r = repo.expanduser().resolve()
+    block = (
+        f"{MARKER_START}\n"
+        + "\n".join(_IDE_IGNORE_PATTERNS)
+        + f"\n{MARKER_END}\n"
+    )
+    actions: List[Dict[str, str]] = []
+    for fname in files:
+        fpath = repo_r / fname
+        if fpath.is_symlink():
+            raise SystemExit(f"Refusing to modify symlinked ignore file: {fpath}")
+        existing = fpath.read_text(encoding="utf-8", errors="replace") if fpath.is_file() else ""
+        if remove:
+            if MARKER_START not in existing:
+                actions.append({"file": fname, "action": "not_installed"})
+                continue
+            cleaned = _strip_managed_block(existing)
+            is_empty = not cleaned.strip()
+            if not dry_run:
+                if is_empty:
+                    fpath.unlink()
+                else:
+                    fpath.write_text(cleaned, encoding="utf-8")
+            actions.append({"file": fname, "action": f"{'would_' if dry_run else ''}{'removed_file' if is_empty else 'stripped_block'}"})
+            continue
+
+        if MARKER_START in existing:
+            base = _strip_managed_block(existing).rstrip()
+            updated = (base + "\n\n" + block) if base else block
+            act = "updated"
+        elif existing.strip():
+            updated = existing.rstrip() + "\n\n" + block
+            act = "appended"
+        else:
+            updated = block
+            act = "created"
+        if not dry_run:
+            fpath.write_text(updated, encoding="utf-8")
+        actions.append({"file": fname, "action": f"{'would_' if dry_run else ''}{act}", "path": str(fpath)})
+    return {"repo": str(repo_r), "dry_run": dry_run, "actions": actions}
 
 
 def generate_runtime_hooks(

@@ -44,7 +44,9 @@ pipx install agent-efficiency
 
 # Auto-detects Claude Code, Cursor, Codex, Gemini, OpenCode, Windsurf & Copilot:
 ae init                         # Skills (--profile ide) + ae CLI + rules + repo index
-ae init --enforce               # Recommended v2.0: MCP (core) + ae_gate.py PreToolUse + hard rules
+ae init --enforce               # Recommended: ae_gate.py PreToolUse + MCP (core) + ignore files + rules
+ae init --enforce --no-mcp      # Max-diet mode: ae_gate.py + ignore files + 0 MCP schema tokens/turn
+ae init --ignore-files          # Only write/update .geminiignore, .claudeignore & .cursorignore
 ae init --hooks                 # + Non-destructive hooks (PreToolUse in safe hint-only mode)
 ae init --hooks --auto-wrap     # + Explicit opt-in: auto-wrap simple pipe-free test/build cmds
 ae init --mcp                   # + Built-in lean MCP (`ae mcp --profile core`: 8 tools, <850 tok)

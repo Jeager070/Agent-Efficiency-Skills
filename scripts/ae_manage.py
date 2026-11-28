@@ -239,12 +239,18 @@ def collect_install_status(repo: Optional[Path] = None, *, home: Optional[Path] 
 
     git_excl = repo_r / ".git" / "info" / "exclude"
     excl_txt = git_excl.read_text(encoding="utf-8", errors="replace") if git_excl.is_file() else ""
+    ide_ignore_files = [
+        fn
+        for fn in (".geminiignore", ".claudeignore", ".cursorignore")
+        if (repo_r / fn).is_file() and _GIT_MARKER_START in (repo_r / fn).read_text(encoding="utf-8", errors="replace")
+    ]
     repo_artifacts = {
         "index_db": (repo_r / ".agent-index" / "index.sqlite3").is_file(),
         "project_map": (repo_r / ".agent-index" / "PROJECT_MAP.md").is_file(),
         "state_json": (repo_r / ".agent-state" / "state.json").is_file(),
         "git_info_exclude_index": ".agent-index/" in excl_txt,
         "git_info_exclude_state": ".agent-state/" in excl_txt,
+        "ide_ignore_files": ide_ignore_files,
     }
 
     return {
@@ -392,6 +398,23 @@ def run_uninstall(
                 else:
                     rp.write_text(cleaned, encoding="utf-8")
             _rec("rules", rp, "removed_file" if is_empty else "stripped_block")
+
+    if remove_rules:
+        for fn in (".geminiignore", ".claudeignore", ".cursorignore"):
+            ip = repo_r / fn
+            if not ip.is_file() or ip.is_symlink():
+                continue
+            raw_i = ip.read_text(encoding="utf-8", errors="replace")
+            if _GIT_MARKER_START not in raw_i:
+                continue
+            cleaned_i = _strip_git_block(raw_i)
+            is_empty_i = not cleaned_i.strip()
+            if not dry_run:
+                if is_empty_i:
+                    ip.unlink()
+                else:
+                    ip.write_text(cleaned_i, encoding="utf-8")
+            _rec("ide_ignore", ip, "removed_file" if is_empty_i else "stripped_block")
 
     # 3. Runtime hooks (Claude + Gemini) & Git hooks
     if remove_hooks:

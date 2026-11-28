@@ -552,6 +552,10 @@ def _scan_repo_hygiene(repo: Path) -> Dict[str, Any]:
         except Exception:
             continue
 
+    ide_ignore_files = [
+        fn for fn in (".geminiignore", ".claudeignore", ".cursorignore")
+        if (repo / fn).is_file()
+    ]
     return {
         "file_count_scanned": file_count,
         "has_index": has_index,
@@ -559,6 +563,7 @@ def _scan_repo_hygiene(repo: Path) -> Dict[str, Any]:
         "has_non_python_code": has_ts_or_compiled,
         "tree_sitter_installed": ts_installed,
         "large_context_trap_files": large_files[:6],
+        "ide_ignore_files": ide_ignore_files,
     }
 
 
@@ -679,7 +684,14 @@ def run_doctor(
             "severity": "high" if mcp_tok > 6000 else "medium",
             "area": "mcp",
             "message": f"{mcp['unique_server_count']} MCP server(s) add ~{mcp_tok:,} schema tokens per turn.",
-            "fix": "Disable unused MCP servers or prefer zero-schema CLI skills (`ae`) over heavy MCP tool packs.",
+            "fix": "Disable unused MCP servers and prefer 0-token CLIs (`gh`, `psql`, `aws`, `kubectl`, or `ae init --enforce --no-mcp`).",
+        })
+    elif mcp["unique_server_count"] >= 2 or mcp_tok > 1500:
+        findings.append({
+            "severity": "info",
+            "area": "mcp",
+            "message": f"{mcp['unique_server_count']} MCP server(s) add ~{mcp_tok:,} always-on schema tokens per turn.",
+            "fix": "Prefer native CLIs (`gh`, `psql`, `aws`, `kubectl`, or `ae init --enforce --no-mcp`) for 0 always-on MCP schema tokens.",
         })
 
     if rules_tok > 2500:
@@ -741,11 +753,12 @@ def run_doctor(
 
     if hygiene["large_context_trap_files"]:
         top_big = hygiene["large_context_trap_files"][0]
+        ign_hint = " Run `ae init --ignore-files` to generate `.geminiignore`/`.claudeignore`/`.cursorignore` and" if not hygiene.get("ide_ignore_files") else ""
         findings.append({
             "severity": "info",
             "area": "hygiene",
             "message": f"Large context-trap file detected: `{top_big['path']}` (~{_fmt_tok(top_big['tokens_est'])} tok if read whole).",
-            "fix": "Add generated/lock/data dumps to `.agent-index/config.json` exclude or `.gitignore` and use `ae slice`.",
+            "fix": f"Add generated/lock/data dumps to `.agent-index/config.json` exclude or `.gitignore`.{ign_hint} Use `ae slice`.",
         })
 
     if not enforcement["gate_active"]:

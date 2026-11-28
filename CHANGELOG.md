@@ -2,6 +2,13 @@
 
 All notable changes to **AgentEfficiency Skills (`ae`)** are documented in this file.
 
+## [2.1.0] - 2026-11-28
+
+### Added
+- **Zero-MCP CLI-only enforcement (`ae init --enforce --no-mcp`):** Activates `ae_gate.py` `PreToolUse` enforcement, workflow rules, and IDE ignore hygiene with **0 always-on MCP schema tokens**.
+- **IDE ignore-file hygiene (`ae init --ignore-files`, included with `--enforce`):** Idempotently manages `# >>> AgentEfficiency >>>` blocks in `.geminiignore`, `.claudeignore`, and `.cursorignore` for lockfiles, minified bundles/sourcemaps, binaries/shaders, and build directories, with clean rollback in `ae uninstall`.
+- **60k-token precision-drop & MCP-diet diagnostics:** `ae audit` tracks `peak_turn_input_tokens` and warns when a session reaches `>= 60,000` single-turn input tokens; `ae doctor` highlights CLI-over-MCP savings (`--no-mcp`, `gh`/`psql`/`aws`/`kubectl`) and missing IDE ignore files; `AGENT_RULES.md` adds a concise subagent-isolation & session-reset rule.
+
 ## [2.0.0] - 2026-11-28
 
 ### Added

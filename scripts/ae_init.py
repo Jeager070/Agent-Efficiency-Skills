@@ -53,19 +53,25 @@ def run_init(
     install_cli: bool = True,
     install_rules: bool = True,
     install_mcp: bool = False,
+    no_mcp: bool = False,
     mcp_profile: str = "core",
     setup_runtime_hooks: bool = False,
     auto_wrap: bool = False,
     enforce: bool = False,
+    setup_ignore_files: Optional[bool] = None,
     setup_git_hooks: bool = False,
     run_index: bool = True,
     dry_run: bool = False,
 ) -> Dict[str, Any]:
     if enforce:
-        install_mcp = True
+        install_mcp = not no_mcp
         mcp_profile = "core"
         setup_runtime_hooks = True
         install_rules = True
+        if setup_ignore_files is None:
+            setup_ignore_files = True
+    elif no_mcp:
+        install_mcp = False
     h = (home or Path.home()).expanduser().resolve()
     repo_r = (repo or Path.cwd()).expanduser().resolve()
     table = _runtime_targets_for_home(h)
@@ -190,6 +196,10 @@ def run_init(
             )
             mcp_cfg["written_file"] = str(gemini_mcp_path)
 
+    ignore_res: Optional[Dict[str, Any]] = None
+    if setup_ignore_files:
+        ignore_res = setup_hooks.manage_ide_ignore_files(repo_r, dry_run=dry_run)
+
     return {
         "dry_run": dry_run,
         "profile": profile,
@@ -200,6 +210,7 @@ def run_init(
         "installs": installed_results,
         "runtime_hooks": hooks_results,
         "git_hooks": git_hooks_res,
+        "ide_ignore_files": ignore_res,
         "index": index_res,
         "mcp_config": mcp_cfg,
     }
@@ -231,6 +242,9 @@ def format_init_summary(res: Dict[str, Any]) -> str:
         lines.append(_box_row(f"  Indexed  : {idx.get('indexed', 0)} files, {idx.get('symbols', 0)} symbols"))
     if res.get("mcp_config"):
         lines.append(_box_row(f"  MCP      : profile={res['mcp_config']['profile']} (lean schema)"))
+    if res.get("ide_ignore_files"):
+        ign_names = ", ".join(a["file"] for a in res["ide_ignore_files"].get("actions", []))
+        lines.append(_box_row(f"  Ignores  : {ign_names}"))
     lines.extend([
         "├──────────────────────────────────────────────────────────────┤",
         _box_row("  Try right now:"),
@@ -260,7 +274,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--enforce", action="store_true", help="Deterministic v2.0 enforcement: install MCP (--profile core), PreToolUse gate hook (ae_gate.py), and hard workflow rules")
     ap.add_argument("--git-hooks", action="store_true", help="Install worktree-aware Git post-commit/checkout/merge auto-reindex hooks")
     ap.add_argument("--mcp", action="store_true", help="Install standalone MCP server and print lean `--profile core` config")
+    ap.add_argument("--no-mcp", action="store_true", help="Skip MCP config (0 always-on schema tokens; ideal with --enforce for CLI-only mode)")
     ap.add_argument("--mcp-profile", choices=["core", "ide", "full"], default="core", help="MCP tool profile when --mcp is set (default: core = 8 tools)")
+    ap.add_argument("--ignore-files", action="store_true", help="Idempotently add lockfile/build/dump exclusions to .geminiignore, .claudeignore & .cursorignore")
+    ap.add_argument("--no-ignore-files", action="store_true", help="Skip writing IDE ignore files during --enforce")
     ap.add_argument("--no-cli", action="store_true", help="Skip installing ~/.local/bin/ae")
     ap.add_argument("--no-rules", action="store_true", help="Skip merging 6-line workflow rules into CLAUDE.md/GEMINI.md/AGENTS.md/Cursor .mdc")
     ap.add_argument("--no-index", action="store_true", help="Skip building initial repository index")
@@ -277,10 +294,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         install_cli=not args.no_cli,
         install_rules=not args.no_rules,
         install_mcp=args.mcp,
+        no_mcp=args.no_mcp,
         mcp_profile=args.mcp_profile,
         setup_runtime_hooks=args.hooks,
         auto_wrap=args.auto_wrap,
         enforce=args.enforce,
+        setup_ignore_files=(False if args.no_ignore_files else (True if args.ignore_files else None)),
         setup_git_hooks=args.git_hooks,
         run_index=not args.no_index,
         dry_run=args.dry_run,
