@@ -131,13 +131,22 @@ python3 benchmarks/eval_llm_ab.py --mode live --model gpt-4o --format md
 
 > **Live API benchmark policy:** No live API numbers are hardcoded here until executed against live provider keys; run `--mode live` locally to record verified model-specific Pass@1, turn, cache-hit, and USD results.
 
-### Measured on `agent-efficiency-skills` (78 files, 617 symbols, Apple Silicon, Python 3.9 stdlib)
+### Measured on `agent-efficiency` v2.1.0 (95 files, 784 symbols, Apple Silicon, Python 3.9 stdlib)
 
 | Task | Naive Baseline | Disciplined (`rg` + 90L) | With `ae` | Reduction | Fidelity |
 |---|---:|---:|---:|---:|:---:|
-| Read 3 symbols across 3 files (`ae slice`) | 27,410 tok | 2,897 tok | **562 tok** | **-97.9%** vs naive · **-80.6%** vs `rg` | PASS |
-| Debug 181-test failure + failing file (`ae run` + `trace-pack`) | 11,110 tok | — | **271 tok** | **-97.6%** *(stops noise repeating every turn)* | PASS |
-| Index speed (78 files) | — | — | **960 ms** cold · **34 ms** inc · **4.9 ms** search | — | — |
+| Read 3 symbols across 3 files (`ae slice`) | 33,031 tok | 2,963 tok | **642 tok** | **-98.1%** vs naive · **-78.3%** vs `rg` | PASS |
+| Debug 181-test failure + failing file (`ae run` + `trace-pack`) | 12,811 tok | — | **309 tok** | **-97.6%** *(stops noise repeating every turn)* | PASS |
+| Index speed (95 files, Schema v6 external-content FTS5) | — | — | **1,188 ms** cold · **37.6 ms** inc · **4.0 ms** search | — | — |
+
+### Offline Deterministic 6-Task A/B Eval (`eval_llm_ab.py --mode mock`, Python + TypeScript)
+
+| Metric | Baseline (`grep`+`read`+raw tests) | With `ae` (incl. 3 escalations) | Delta |
+|---|---:|---:|---:|
+| Solve Rate (Pass@1) | 6/6 (100.0%) | **6/6 (100.0%)** | +0.0 pp |
+| Avg Turns / Task | 5.17 | **4.50** | -0.67 |
+| Total Input Tokens | 43,352 | **20,660** | **-52.3%** |
+| Est. Episode Cost (USD) | \$0.06288 | **\$0.04381** | **-30.3%** |
 
 ### Synthetic 35-File Multi-Language Suite & 1,000-File Scaling (`python3 benchmarks/benchmark_efficiency.py`)
 
@@ -162,7 +171,7 @@ python3 benchmarks/eval_llm_ab.py --mode live --model gpt-4o --format md
 
 ```bash
 # Onboarding, Waste Audit, Diagnostics & Clean Rollback
-ae init [--hooks] [--auto-wrap] [--mcp]         # Auto-detect IDEs & install skills/CLI/rules/hooks
+ae init [--enforce] [--no-mcp] [--ignore-files] # Auto-detect IDEs & install skills/CLI/rules/gate/ignores
 ae install-status [--format card|json]          # Inspect active skills, rules, hooks, MCP & repo state (also `ae status --setup`)
 ae uninstall [--dry-run] [--purge-repo-state]   # Non-destructively remove AE rules blocks, hooks, skills & CLI
 ae audit [--limit 6 --format card|compact|json] # Visual IDE transcript waste, USD cost & weighted trends
@@ -171,6 +180,7 @@ ae savings [--days 7] [--statusline]            # Gross I/O token & USD savings 
 
 # Minimal Code Context, Logs & Affected Tests
 ae index                                        # Incremental FTS5 + call-graph index (.git/info/exclude)
+ae inspect "token refresh" [--max-tokens 1600]  # 1-turn search + outline + top symbol slices
 ae search "token refresh"                       # Finds refreshAccessToken via identifier splitting
 ae outline src/auth.py                          # Imports + symbol signatures & line ranges
 ae slice a.py:foo b.py:Service.bar --with-header --max-tokens 1200
