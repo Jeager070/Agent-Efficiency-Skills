@@ -34,9 +34,11 @@ uvx agent-efficiency doctor
 
 ## 1-Command Setup (`ae init`)
 
-### Option A — Install via `pipx` / `pip` + `ae init` (Recommended)
+### Option A — Install via `pipx` / `uv tool` + `ae init` (Recommended)
 ```bash
 pipx install agent-efficiency
+# Or with uv:
+# uv tool install agent-efficiency
 # Optional native tree-sitter AST upgrade for JS/TS/Go/Rust/Java:
 # pipx install "agent-efficiency[ast]"
 # Or install directly from GitHub main:
@@ -44,12 +46,12 @@ pipx install agent-efficiency
 
 # Auto-detects Claude Code, Cursor, Codex, Gemini, OpenCode, Windsurf & Copilot:
 ae init                         # Skills (--profile ide) + ae CLI + rules + repo index
-ae init --enforce               # Recommended: ae_gate.py PreToolUse + MCP (core) + ignore files + rules
+ae init --enforce               # Recommended: ae_gate.py PreToolUse + compact MCP (core) + ignore files + rules
 ae init --enforce --no-mcp      # Max-diet mode: ae_gate.py + ignore files + 0 MCP schema tokens/turn
 ae init --ignore-files          # Only write/update .geminiignore, .claudeignore & .cursorignore
 ae init --hooks                 # + Non-destructive hooks (PreToolUse in safe hint-only mode)
 ae init --hooks --auto-wrap     # + Explicit opt-in: auto-wrap simple pipe-free test/build cmds
-ae init --mcp                   # + Built-in lean MCP (`ae mcp --profile core`: 8 tools, <850 tok)
+ae init --mcp                   # + Lean MCP (`ae mcp --profile core --output-format compact`: 8 tools, <850 tok, 3400-char IDE cap)
 ```
 
 ### Option B — From a Local Clone (No `pipx`/`uvx` Needed)
@@ -80,8 +82,8 @@ This repository ships `.claude-plugin/plugin.json` and `.claude-plugin/marketpla
 2. **Safe-by-default `PreToolUse` / `BeforeTool` hook** ([scripts/pretool_hook.py](scripts/pretool_hook.py)):
    - **Default (`--mode hint`):** Never rewrites commands silently. Adds a concise non-blocking tip on noisy test/build runs and nudges when the agent is about to re-read an unchanged >150-line file in full.
    - **Explicit opt-in (`ae init --auto-wrap` / `--mode rewrite`):** Transparently wraps *only* simple, pipe-free, non-interactive test/build commands (`pytest`, `npm test`, `cargo test`, `go test`, `vitest`, `tsc`, etc.) through `ae run`. Commands with pipes (`|`), redirects (`>`), chains (`&&`/`;`), subshells, complex env prefixes, or interactive/watch flags (`-i`, `--pdb`, `--watch`, `-w`) are **never** touched.
-3. **Lean 8-tool MCP Core Profile (`--profile core`):** Full 40-tool MCP servers cost **~3,350 schema tokens every turn**. `ae init --mcp` and `ae mcp --profile core` default to `--profile core` (**8 tools including `ae_inspect`, <850 schema tokens**).
-4. **Live Savings Counter, Actionable Doctor & Clean Rollback:** Every `ae run`, `ae slice`, and `ae outline` logs gross local I/O savings (`ae savings --statusline`); `ae doctor` lists the **Top 10 heaviest skills with exact paths** and archives unused bloat safely (`ae doctor --prune --apply`); `ae install-status` and `ae uninstall` inspect and cleanly remove every installed component.
+3. **Lean 8-tool Compact MCP Core Profile (`--profile core --output-format compact`):** Full 40-tool MCP servers cost **~3,350 schema tokens every turn**. `ae init --mcp` and `ae init --enforce` default to `--profile core --output-format compact` (**8 tools including `ae_inspect`, <850 schema tokens, ~35–50% smaller responses than indented JSON**) with a `3,400`-char soft cap (`--max-output-chars`, `0` disables) so IDE clients do not spill responses into `output.txt` (while `--output-format json` remains strictly unclipped).
+4. **Live Savings Counter, Actionable Doctor & Clean Rollback:** Every `ae run`, `ae slice`, and `ae outline` logs gross local I/O savings (`ae savings --statusline`); `ae doctor` lists the **Top 10 heaviest skills with exact paths**, flags duplicate manual `ae` rules outside managed markers, distinguishes repo `ACTIVE (ae_gate)` from global `configured (hooks.json; client-dep.)`, and archives unused bloat safely (`ae doctor --prune --apply`); `ae install-status` and `ae uninstall` inspect and cleanly remove every installed component.
    ```text
    ae: -142.3k tok (-86%, ~$0.43 saved / 7d)
    ```
@@ -95,8 +97,8 @@ This repository ships `.claude-plugin/plugin.json` and `.claude-plugin/marketpla
 | **`--profile ide` (default)** | `local-context-index` + `adaptive-orchestration-handoff` | **~119 tok** | Everyday coding in Claude Code, Cursor, Codex, Gemini CLI, Antigravity, OpenCode, Windsurf, Copilot |
 | **`--profile full`** | Adds `prompt-cache-manager` | **~170 tok** | Custom Anthropic / OpenAI / Gemini / Bedrock API pipeline builders |
 
-- **`local-context-index`**: Incremental SQLite FTS5 index (schema v6 with external-content `files_fts`, CamelCase/snake_case/kebab-case splitting), 1-turn `inspect`, static symbol **call graph**, monorepo alias resolution (`tsconfig.json`, `package.json` workspaces, `go.mod`), multi-target live `slice` (`a.py:foo b.py:10-40`), `diff-pack`, `trace-pack`, `tests-for`, and `run` (80–95% log compression + auto-sliced failing stacktraces).
-- **`adaptive-orchestration-handoff`**: Zero-friction `checkpoint` (`CHECKPOINT.md`), 1-call `session-start`/`brief` with live SHA drift detection, ADRs (`DECISIONS.md`), anti-duplication dead-end memory, read-only IDE `audit` (Claude Code, Antigravity, Codex, Gemini, Cursor, OpenCode, Cline), and `doctor` (always-on context bloat, MCP schema tax, cache-busters & secret leaks). Optional subagent/pipeline routing in `route_task.py`.
+- **`local-context-index`**: Incremental SQLite FTS5 index (schema v6 with external-content `files_fts`, CamelCase/snake_case/kebab-case splitting), allowlisted local toolchain capture (`CMakeCache.txt`, `local.properties`, `.venv`) into `PROJECT_MAP.md`, 1-turn `inspect`, static symbol **call graph**, monorepo alias resolution (`tsconfig.json`, `package.json` workspaces, `go.mod`), multi-target live `slice` (`a.py:foo b.py:10-40`), `diff-pack`, `trace-pack`, `tests-for`, and diff-aware `run` (80–95% log compression, preserved `git diff` file stats & hunks, and auto-sliced failing stacktraces).
+- **`adaptive-orchestration-handoff`**: Zero-friction `checkpoint` (`CHECKPOINT.md`), 1-call `session-start`/`brief`/`resume` with live SHA drift detection and local toolchain surfacing, ADRs (`DECISIONS.md`), anti-duplication dead-end memory, read-only IDE `audit` (Claude Code, Antigravity, Codex, Gemini, Cursor, OpenCode, Cline; separates disjoint chunked reads `chunked_files_count` from overlapping repeat-read waste), and `doctor` (always-on context bloat, duplicate manual rules, MCP schema tax, cache-busters & secret leaks). Optional subagent/pipeline routing in `route_task.py`.
 - **`prompt-cache-manager`** *(optional)*: L0/L1 prefix linting, provider cache payload builders (Anthropic, OpenAI Chat & Responses API, Gemini, Bedrock), and verified telemetry tracking.
 
 ---
@@ -131,13 +133,13 @@ python3 benchmarks/eval_llm_ab.py --mode live --model gpt-4o --format md
 
 > **Live API benchmark policy:** No live API numbers are hardcoded here until executed against live provider keys; run `--mode live` locally to record verified model-specific Pass@1, turn, cache-hit, and USD results.
 
-### Measured on `agent-efficiency` v2.1.0 (95 files, 784 symbols, Apple Silicon, Python 3.9 stdlib)
+### Measured on `agent-efficiency` v2.2.1 (99 files, 814 symbols, Apple Silicon, Python 3.9+ stdlib)
 
 | Task | Naive Baseline | Disciplined (`rg` + 90L) | With `ae` | Reduction | Fidelity |
 |---|---:|---:|---:|---:|:---:|
-| Read 3 symbols across 3 files (`ae slice`) | 33,031 tok | 2,963 tok | **642 tok** | **-98.1%** vs naive · **-78.3%** vs `rg` | PASS |
-| Debug 181-test failure + failing file (`ae run` + `trace-pack`) | 12,811 tok | — | **309 tok** | **-97.6%** *(stops noise repeating every turn)* | PASS |
-| Index speed (95 files, Schema v6 external-content FTS5) | — | — | **1,188 ms** cold · **37.6 ms** inc · **4.0 ms** search | — | — |
+| Read 3 symbols across 3 files (`ae slice`) | 33,951 tok | 3,066 tok | **815 tok** | **-97.6%** vs naive · **-73.4%** vs `rg` | PASS |
+| Debug 181-test failure + failing file (`ae run` + `trace-pack`) | 13,583 tok | — | **309 tok** | **-97.7%** *(stops noise repeating every turn)* | PASS |
+| Index speed (99 files, Schema v6 external-content FTS5) | — | — | **1,316 ms** cold · **40.4 ms** inc · **3.9 ms** search | — | — |
 
 ### Offline Deterministic 6-Task A/B Eval (`eval_llm_ab.py --mode mock`, Python + TypeScript)
 
@@ -172,14 +174,15 @@ python3 benchmarks/eval_llm_ab.py --mode live --model gpt-4o --format md
 ```bash
 # Onboarding, Waste Audit, Diagnostics & Clean Rollback
 ae init [--enforce] [--no-mcp] [--ignore-files] # Auto-detect IDEs & install skills/CLI/rules/gate/ignores
+ae mcp [--profile core] [--output-format compact] [--max-output-chars 3400] # Built-in stdio MCP server
 ae install-status [--format card|json]          # Inspect active skills, rules, hooks, MCP & repo state (also `ae status --setup`)
 ae uninstall [--dry-run] [--purge-repo-state]   # Non-destructively remove AE rules blocks, hooks, skills & CLI
-ae audit [--limit 6 --format card|compact|json] # Visual IDE transcript waste, USD cost & weighted trends
-ae doctor [--prune [--apply]] [--format card]   # Always-on bloat, top-10 skill offenders, cache-busters & safe archive
+ae audit [--limit 6 --format card|compact|json] # IDE transcript waste (disjoint vs overlapping reads), USD cost & trends
+ae doctor [--prune [--apply]] [--format card]   # Always-on bloat, duplicate rules, top-10 skills, cache-busters & prune
 ae savings [--days 7] [--statusline]            # Gross I/O token & USD savings receipt / statusline string
 
 # Minimal Code Context, Logs & Affected Tests
-ae index                                        # Incremental FTS5 + call-graph index (.git/info/exclude)
+ae index                                        # Incremental FTS5 + call-graph index + local toolchain capture
 ae inspect "token refresh" [--max-tokens 1600]  # 1-turn search + outline + top symbol slices
 ae search "token refresh"                       # Finds refreshAccessToken via identifier splitting
 ae outline src/auth.py                          # Imports + symbol signatures & line ranges
@@ -187,14 +190,14 @@ ae slice a.py:foo b.py:Service.bar --with-header --max-tokens 1200
 ae deps src/auth.py --depth 2                   # Import blast radius (tsconfig / workspaces / go.mod)
 ae callgraph verify_token --depth 2 [--lsp]     # Symbol callers/callees (syntax name-matched, or type-checked via `--lsp`)
 ae tests-for                                    # Minimal affected test files + suggested runner cmd
-ae run [--verbose] -- pytest -q                 # Compress logs, keep fixture warnings & auto-slice crashes
+ae run [--verbose] -- pytest -q                 # Diff-aware log compression, fixture warnings & auto-sliced crashes
 ae trace-pack --file err.log                    # Raw stacktrace -> exact in-repo failing slices
 ae diff-pack --base HEAD --budget-tokens 2500   # Budgeted diff + touched symbols + callers
 
 # Session Memory & Handoff
-ae resume                                       # 1-call new-window resume (auto-index + PROJECT_MAP + git + brief)
+ae resume                                       # 1-call new-window resume (auto-index + PROJECT_MAP + toolchains + brief)
 ae checkpoint --note "Ready for review"         # Zero-friction checkpoint (CHECKPOINT.md)
-ae brief                                        # 1-call state/checkpoint brief with live SHA drift check
+ae brief                                        # 1-call state/checkpoint brief with SHA drift & local toolchain paths
 ae handoff --summary "..." --next "..."         # Zero-reexploration HANDOFF.md
 ```
 
@@ -207,9 +210,9 @@ python3 scripts/setup_hooks.py git /path/to/repo
 python3 scripts/setup_hooks.py runtime /path/to/repo --client claude --write
 python3 scripts/setup_hooks.py runtime /path/to/repo --client claude --auto-wrap --write
 
-# Print lean 8-tool MCP config (<850 schema tok vs ~3,350 for --profile full):
+# Print lean 8-tool compact MCP config (<850 schema tok vs ~3,350 for --profile full):
 python3 scripts/setup_hooks.py mcp-config --client claude --profile core
-python3 mcp/server.py --profile core --list-tools
+python3 mcp/server.py --profile core --output-format compact --list-tools
 ```
 
 ---
