@@ -342,6 +342,7 @@ def analyze_transcript(path: Path, source: str = "custom") -> Dict[str, Any]:
     pending_reads: List[Dict[str, Any]] = []
     models_seen: Counter[str] = Counter()
     record_count = 0
+    assistant_turns = 0
 
     try:
         st_mtime = path.stat().st_mtime
@@ -350,6 +351,10 @@ def analyze_transcript(path: Path, source: str = "custom") -> Dict[str, Any]:
 
     for rec in _iter_records(path):
         record_count += 1
+        if isinstance(rec, dict):
+            role = str(rec.get("role") or rec.get("type") or "").lower()
+            if role in ("assistant", "model", "ai"):
+                assistant_turns += 1
         rec_raw_tok = estimate_tokens(json.dumps(rec, ensure_ascii=False))
         est_total_tok += rec_raw_tok
 
@@ -448,9 +453,19 @@ def analyze_transcript(path: Path, source: str = "custom") -> Dict[str, Any]:
             "0 tool events and 0 API usage entries — client transcript schema may have changed."
         )
 
+    turn_count = max(api_calls, assistant_turns)
+    if turn_count == 0 and record_count > 0:
+        turn_count = record_count
+    long_session = turn_count > 35
+
     recommendations: List[str] = []
     if schema_warning:
         recommendations.append(schema_warning)
+    if long_session or repeat_read_waste_tok >= 2000 or repeated_full_reads_extra >= 3:
+        why = f"{turn_count} turns (>35)" if long_session else f"~{repeat_read_waste_tok:,} tok repeat-read waste"
+        recommendations.append(
+            f"Net-turn context cost warning ({why}): long chats replay full context every turn — start fresh chat via `ae checkpoint` -> `ae resume`."
+        )
     if shell_tok >= 1200:
         recommendations.append(f"Shell/command outputs consumed ~{shell_tok:,} tok — wrap noisy test/build commands via `ae run -- <cmd>` (or `context_index.py run`) for 80–95% reduction.")
     if repeated_reads:
@@ -470,6 +485,8 @@ def analyze_transcript(path: Path, source: str = "custom") -> Dict[str, Any]:
         "mtime": st_mtime,
         "modified_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(st_mtime)) if st_mtime else None,
         "records": record_count,
+        "turn_count": turn_count,
+        "long_session": long_session,
         "tool_events_parsed": tool_events_parsed,
         "schema_warning": schema_warning,
         "estimated_transcript_tokens": est_total_tok,
@@ -606,9 +623,16 @@ def audit_sessions(
     overall_hit = round((tot_api_cached / tot_api_in) * 100.0, 2) if tot_api_in > 0 else None
 
     schema_warnings = [s["schema_warning"] for s in sessions if s.get("schema_warning")]
+    long_sessions = [s for s in sessions if s.get("long_session")]
+    max_turn_count = max((int(s.get("turn_count", 0)) for s in sessions), default=0)
     all_recs: List[str] = []
     if schema_warnings:
         all_recs.append(f"Schema-drift warning on {len(schema_warnings)} session(s): {schema_warnings[0]}")
+    if long_sessions or tot_rep_waste >= 2000 or tot_rep_full >= 3:
+        reason = f"{len(long_sessions)} long session(s) (>35 turns, peak {max_turn_count})" if long_sessions else f"high repeat-read waste (~{tot_rep_waste:,} tok)"
+        all_recs.append(
+            f"Net-turn context cost warning ({reason}): start fresh chat via `ae checkpoint` -> `ae resume`."
+        )
     if tot_shell >= 1200:
         all_recs.append(f"Shell/command outputs consumed ~{tot_shell:,} tok across {len(sessions)} session(s) — wrap noisy test/build commands via `ae run -- <cmd>` (or `context_index.py run`) for 80–95% reduction.")
     if top_repeated:
@@ -642,6 +666,8 @@ def audit_sessions(
             "repeated_files_count": tot_rep_files,
             "repeat_read_waste_tokens_est": tot_rep_waste,
             "repeated_full_reads_extra": tot_rep_full,
+            "long_sessions_count": len(long_sessions),
+            "max_turn_count": max_turn_count,
         },
         "top_tools_across_sessions": [{"tool": t, "tokens_est": tok} for t, tok in sorted(agg_tools.items(), key=lambda kv: -kv[1])[:8]],
         "top_repeated_reads": top_repeated,
@@ -670,6 +696,8 @@ def format_compact_audit(report: Dict[str, Any]) -> str:
     )
     if t["repeat_read_waste_tokens_est"] > 0 or t["repeated_full_reads_extra"] > 0:
         lines.append(f"- Repeat-read waste: ~{t['repeat_read_waste_tokens_est']:,} tok across {t['repeated_full_reads_extra']} extra full-file re-read(s)")
+    if t.get("long_sessions_count", 0) > 0:
+        lines.append(f"- [WARN] Long session(s): {t['long_sessions_count']} session(s) >35 turns (peak {t.get('max_turn_count', 0)} turns) — start fresh chat via `ae checkpoint` -> `ae resume`")
     if report["top_tools_across_sessions"]:
         lines.append("- Top tool consumers: " + ", ".join(f"{x['tool']}(~{x['tokens_est']:,} tok)" for x in report["top_tools_across_sessions"][:5]))
     if report.get("top_repeated_reads"):
@@ -816,6 +844,9 @@ def format_card_audit(report: Dict[str, Any]) -> str:
     if report.get("schema_warnings"):
         lines.append("├──────────────────────────────────────────────────────────────┤")
         lines.append(_box_row(f"  [WARN] Schema drift in {len(report['schema_warnings'])} session(s) (0 events parsed)"))
+    if t.get("long_sessions_count", 0) > 0:
+        lines.append("├──────────────────────────────────────────────────────────────┤")
+        lines.append(_box_row(f"  [WARN] {t['long_sessions_count']} session(s) >35 turns -> `ae checkpoint` + `ae resume`"))
     lines.append("├──────────────────────────────────────────────────────────────┤")
     lines.append(_box_row("  Next step: run `ae init` (auto-wrap tests) & `ae doctor`"))
     lines.append("└──────────────────────────────────────────────────────────────┘")

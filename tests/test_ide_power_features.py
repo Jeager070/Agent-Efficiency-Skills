@@ -290,8 +290,8 @@ class TestIDEPowerFeatures(unittest.TestCase):
             try:
                 tl = call(1, "tools/list", {})
                 names = {t["name"] for t in tl["result"]["tools"]}
-                self.assertEqual(len(names), 39)
-                for req in ("ae_callgraph", "ae_diff_pack", "ae_trace_pack", "ae_tests_for", "ae_run_compact", "ae_checkpoint", "ae_audit_sessions"):
+                self.assertEqual(len(names), 40)
+                for req in ("ae_inspect", "ae_callgraph", "ae_diff_pack", "ae_trace_pack", "ae_tests_for", "ae_run_compact", "ae_checkpoint", "ae_audit_sessions"):
                     self.assertIn(req, names)
 
                 self.assertFalse(call(2, "tools/call", {"name": "ae_index", "arguments": {"repo": str(repo)}})["result"]["isError"])

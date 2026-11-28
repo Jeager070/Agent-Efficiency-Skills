@@ -2,6 +2,18 @@
 
 All notable changes to **AgentEfficiency Skills (`ae`)** are documented in this file.
 
+## [2.0.0] - 2026-11-28
+
+### Added
+- **Built-in `ae mcp` & real client paths:** Added `ae mcp [--profile core|ide|full]` in `ae_cli.py` (no separate `ae-mcp` binary or brittle `server.py` path required), wired `~/.gemini/config/mcp_config.json` and `~/.gemini/config/hooks.json` across `ae init`, `ae install-status`, `ae uninstall`, and `ae doctor`.
+- **Universal Deterministic Gate Engine (`ae init --enforce`):** Added `scripts/ae_gate.py` (`PreToolUse` hook outputting explicit `{"decision": "allow"}` / `{"decision": "deny", "reason": "..."}`) blocking unwrapped build/test commands across languages, lockfiles/minified/dump reads, unbounded >300-line reads, and 3rd+ repeat reads of unchanged files (`mtime`-reset on edit). `ae init --enforce` wires MCP (`core`), `ae_gate.py` (`matcher: ".*"`), and hard workflow rules idempotently.
+- **Zero-Bloat Indexer (Schema v6 + Smart Auto-Ignore):** External-content FTS5 (`content='files', content_rowid='id'`) with `PRAGMA auto_vacuum=INCREMENTAL`, `git ls-files` fast-path, `max_file_bytes` default lowered to 350 KB, and automatic skipping of >100 KB data dumps (`.json`, `.csv`, `.txt`, `.xml`) and binary/shader traps (`.spv`, `.bin`, `.map`, `*.min.*`).
+- **1-Turn `ae_inspect` & universal compiler log compression:** Added `ae inspect` / `ae_inspect` (Search + Outline + Top-Symbol Slices in 1 call within token budget) to `core` (8 tools, <850 schema tokens) and `ide` (15 tools), plus Clang/GCC/MSVC/CMake/Ninja/Cargo/tsc deduplication, template backtrace collapsing, and a 1,200-token non-verbose default cap in `compact_run.py`.
+- **Honest diagnostics (`ae doctor` & `ae audit`):** `ae doctor` reports loose files in skill roots (`[WARN]`) and archives them safely with `--prune --apply`, and explicitly displays active `ae_gate.py` enforcement and MCP profile/token load. `ae audit` emits a net-turn warning on sessions >35 turns or high repeat-read waste recommending `ae checkpoint` -> `ae resume`.
+
+### Upgrade Note
+- Run `pipx install --force .` (or `pip install -U .`) followed by `ae init --enforce` to activate built-in `ae mcp --profile core`, `ae_gate.py` enforcement, and updated workflow rules.
+
 ## [1.4.3] - 2026-11-27
 
 ### Added

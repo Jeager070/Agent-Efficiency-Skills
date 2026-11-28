@@ -179,10 +179,11 @@ def _skill_roots(home: Path) -> List[Tuple[str, Path]]:
 
 def _scan_skills_overhead(home: Path, include_global: bool) -> Dict[str, Any]:
     if not include_global:
-        return {"directories": [], "total_skills": 0, "unique_skills": 0, "always_on_tokens_est": 0, "heaviest_skills": []}
+        return {"directories": [], "total_skills": 0, "unique_skills": 0, "always_on_tokens_est": 0, "heaviest_skills": [], "loose_files": []}
     skill_roots = _skill_roots(home)
     dirs_summary: List[Dict[str, Any]] = []
     unique_by_name: Dict[str, Dict[str, Any]] = {}
+    loose_files: List[Dict[str, Any]] = []
     max_dir_tok = 0
     for label, sdir in skill_roots:
         if not sdir.is_dir():
@@ -191,7 +192,22 @@ def _scan_skills_overhead(home: Path, include_global: bool) -> Dict[str, Any]:
         dir_tok = 0
         try:
             for child in sorted(sdir.iterdir()):
-                if not child.is_dir() or child.name.startswith("."):
+                if child.name.startswith("."):
+                    continue
+                if child.is_file():
+                    try:
+                        sz = child.stat().st_size
+                    except OSError:
+                        sz = 0
+                    loose_files.append({
+                        "runtime": label,
+                        "name": child.name,
+                        "display_path": f"~/{child.relative_to(home).as_posix()}",
+                        "abs_path": str(child),
+                        "bytes": sz,
+                    })
+                    continue
+                if not child.is_dir():
                     continue
                 smd = child / "SKILL.md"
                 if not smd.is_file():
@@ -251,7 +267,12 @@ def _scan_skills_overhead(home: Path, include_global: bool) -> Dict[str, Any]:
         # A single IDE runtime loads its own skills dir; report peak single-runtime load as always-on cost
         "always_on_tokens_est": max_dir_tok,
         "heaviest_skills": heaviest,
+        "loose_files": [
+            {k: v for k, v in lf.items() if k != "abs_path"}
+            for lf in loose_files
+        ],
         "_all_skills": heaviest_full,
+        "_loose_files_abs": loose_files,
     }
 
 
@@ -288,7 +309,7 @@ def prune_skills(
             if entry.get("name") in wanted_r or entry.get("dir_name") in wanted_r:
                 arch_p = Path(entry["archive_path"])
                 orig_p = Path(entry["original_path"])
-                if arch_p.is_dir() and not orig_p.exists():
+                if (arch_p.is_dir() or arch_p.is_file()) and not orig_p.exists():
                     if apply:
                         orig_p.parent.mkdir(parents=True, exist_ok=True)
                         shutil.move(str(arch_p), str(orig_p))
@@ -309,6 +330,7 @@ def prune_skills(
 
     skills_info = _scan_skills_overhead(home_r, include_global=True)
     all_sk = [s for s in skills_info.get("_all_skills", []) if s["name"] not in _AE_OWN_SKILLS and s["dir_name"] not in _AE_OWN_SKILLS]
+    loose_abs = list(skills_info.get("_loose_files_abs", []))
 
     wanted_names = {n.strip().lower() for n in skill_names if n and n.strip()}
     selected: List[Dict[str, Any]] = []
@@ -348,6 +370,7 @@ def prune_skills(
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(src), str(dst))
                 man["archived"].append({
+                    "kind": "skill",
                     "name": item["name"],
                     "dir_name": src.name,
                     "runtime": rt_name,
@@ -357,9 +380,41 @@ def prune_skills(
                     "archived_at": ts_tag,
                 })
             actions.append({
+                "kind": "skill",
                 "name": item["name"],
                 "runtime": rt_name,
                 "tokens_est": int(item["tokens_est"]),
+                "from": str(src),
+                "to": str(dst),
+                "action": "archived" if apply else "would_archive",
+            })
+
+    if not wanted_names and min_tokens == 0:
+        for lf in loose_abs:
+            src = Path(lf["abs_path"])
+            if not src.is_file():
+                continue
+            dst = archive_root / "loose-files" / lf["runtime"] / src.name
+            if dst.exists():
+                dst = archive_root / "loose-files" / lf["runtime"] / f"{src.name}-{ts_tag}"
+            if apply:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dst))
+                man["archived"].append({
+                    "kind": "loose_file",
+                    "name": lf["name"],
+                    "dir_name": lf["name"],
+                    "runtime": lf["runtime"],
+                    "tokens_est": 0,
+                    "original_path": str(src),
+                    "archive_path": str(dst),
+                    "archived_at": ts_tag,
+                })
+            actions.append({
+                "kind": "loose_file",
+                "name": lf["name"],
+                "runtime": lf["runtime"],
+                "tokens_est": 0,
                 "from": str(src),
                 "to": str(dst),
                 "action": "archived" if apply else "would_archive",
@@ -374,6 +429,7 @@ def prune_skills(
         "apply": apply,
         "archive_dir": str(archive_root),
         "selected_skills": len(selected),
+        "loose_files_count": len(loose_abs) if (not wanted_names and min_tokens == 0) else 0,
         "directories_affected": len(actions),
         "tokens_reclaimed_est": tokens_reclaimed,
         "actions": actions,
@@ -506,6 +562,46 @@ def _scan_repo_hygiene(repo: Path) -> Dict[str, Any]:
     }
 
 
+def _scan_enforcement_status(repo: Path, home: Path, include_global: bool) -> Dict[str, Any]:
+    hook_files: List[Tuple[str, Path]] = [
+        ("repo/.claude/settings.local.json", repo / ".claude" / "settings.local.json"),
+        ("repo/.gemini/settings.json", repo / ".gemini" / "settings.json"),
+    ]
+    if include_global:
+        hook_files.append(("~/.gemini/config/hooks.json", home / ".gemini" / "config" / "hooks.json"))
+
+    active_hooks: List[Dict[str, str]] = []
+    gate_active = False
+    pretool_active = False
+    for lbl, path in hook_files:
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            continue
+        hooks_obj = data.get("hooks") if isinstance(data, dict) else None
+        if not isinstance(hooks_obj, dict):
+            continue
+        for ev_name in ("PreToolUse", "BeforeTool"):
+            entries = hooks_obj.get(ev_name)
+            if not isinstance(entries, list):
+                continue
+            blob = json.dumps(entries)
+            if "ae_gate.py" in blob or "agent-efficiency-gate" in blob:
+                gate_active = True
+                active_hooks.append({"source": lbl, "event": ev_name, "mode": "enforce (ae_gate)"})
+            elif "pretool_hook.py" in blob or "agent-efficiency-pretool" in blob:
+                pretool_active = True
+                mode_s = "rewrite" if "--mode rewrite" in blob else "hint"
+                active_hooks.append({"source": lbl, "event": ev_name, "mode": mode_s})
+    return {
+        "gate_active": gate_active,
+        "pretool_active": pretool_active,
+        "active_hooks": active_hooks,
+    }
+
+
 def run_doctor(
     repo: Path,
     *,
@@ -519,7 +615,9 @@ def run_doctor(
     rules_files, has_ae_rules = _scan_rules_files(repo_r, home_r, include_global=include_global)
     skills = _scan_skills_overhead(home_r, include_global=include_global)
     skills.pop("_all_skills", None)
+    skills.pop("_loose_files_abs", None)
     mcp = _scan_mcp_overhead(repo_r, home_r, include_global=include_global)
+    enforcement = _scan_enforcement_status(repo_r, home_r, include_global=include_global)
     hygiene = _scan_repo_hygiene(repo_r)
 
     rules_tok = sum(f["tokens_est"] for f in rules_files)
@@ -605,6 +703,16 @@ def run_doctor(
             "fix": "Archive unused heavy skills safely via `ae doctor --prune --top 10` (dry-run; add `--apply` to archive) or trim `description:` (<200 chars).",
         })
 
+    loose_files = skills.get("loose_files", [])
+    if loose_files:
+        score -= min(10, len(loose_files) * 2)
+        findings.append({
+            "severity": "medium",
+            "area": "skills",
+            "message": f"[WARN] Found {len(loose_files)} loose file(s) in skill root(s) (e.g. `{loose_files[0]['display_path']}`).",
+            "fix": "Move loose files cleanly to archive via `ae doctor --prune --apply`.",
+        })
+
     if hygiene["file_count_scanned"] >= 15 and not hygiene["has_index"]:
         score -= 8
         findings.append({
@@ -640,6 +748,14 @@ def run_doctor(
             "fix": "Add generated/lock/data dumps to `.agent-index/config.json` exclude or `.gitignore` and use `ae slice`.",
         })
 
+    if not enforcement["gate_active"]:
+        findings.append({
+            "severity": "info",
+            "area": "enforcement",
+            "message": "Deterministic PreToolUse gate (`ae_gate.py`) is inactive.",
+            "fix": "Run `ae init --enforce` to activate `ae_gate.py` + lean `ae mcp --profile core`.",
+        })
+
     score = max(0, min(100, score))
     grade = "A" if score >= 90 else ("B" if score >= 75 else ("C" if score >= 55 else "D"))
     return {
@@ -656,6 +772,7 @@ def run_doctor(
         "rules_files": rules_files,
         "skills": skills,
         "mcp": mcp,
+        "enforcement": enforcement,
         "repo_hygiene": hygiene,
         "findings": findings,
     }
@@ -688,6 +805,13 @@ def format_doctor_card(rep: Dict[str, Any]) -> str:
         bar = _bar(val / tot if ao["total"] > 0 else 0.0, width=18)
         pct = round((val / tot) * 100) if ao["total"] > 0 else 0
         lines.append(_box_row(f"  {label} {bar} ~{_fmt_tok(val):>6} tok ({pct:>2}%)"))
+    enf = rep.get("enforcement", {})
+    enf_s = "ACTIVE (ae_gate)" if enf.get("gate_active") else ("hint/rewrite" if enf.get("pretool_active") else "inactive")
+    mcp_srvs = rep.get("mcp", {}).get("servers", [])
+    mcp_s = ", ".join(f"{s['name']}({s['note']})" for s in mcp_srvs[:2]) if mcp_srvs else "none"
+    lines.append("├──────────────────────────────────────────────────────────────┤")
+    lines.append(_box_row(f"  Enforcement   : {enf_s}"))
+    lines.append(_box_row(f"  MCP Active    : {mcp_s}"))
     lines.append("└──────────────────────────────────────────────────────────────┘")
 
     heaviest = rep.get("skills", {}).get("heaviest_skills", [])
@@ -713,9 +837,14 @@ def format_doctor_card(rep: Dict[str, Any]) -> str:
 
 def format_doctor_compact(rep: Dict[str, Any]) -> str:
     ao = rep["always_on_tokens_per_turn"]
+    enf = rep.get("enforcement", {})
+    enf_s = "active (ae_gate)" if enf.get("gate_active") else ("hint/rewrite" if enf.get("pretool_active") else "inactive")
+    mcp_srvs = rep.get("mcp", {}).get("servers", [])
+    mcp_s = ", ".join(f"{s['name']}({s['note']})" for s in mcp_srvs) if mcp_srvs else "none"
     out = [
         f"# AgentEfficiency Doctor ({Path(rep['repo']).name}) — Grade {rep['grade']} ({rep['health_score']}/100)",
         f"- Always-on overhead: ~{ao['total']:,} tok/turn (rules={ao['rules']:,}, skills={ao['skills']:,}, mcp={ao['mcp_schemas']:,}; ~${ao['est_monthly_overhead_usd']:.2f}/mo)",
+        f"- Enforcement hook: {enf_s} | MCP: {mcp_s}",
         f"- Repo readiness: index={'yes' if rep['repo_hygiene']['has_index'] else 'no'}, git_exclude={'yes' if rep['repo_hygiene']['has_git_exclude'] else 'no'}, tree_sitter={'yes' if rep['repo_hygiene']['tree_sitter_installed'] else 'no'}",
     ]
     heaviest = rep.get("skills", {}).get("heaviest_skills", [])

@@ -43,10 +43,11 @@ pipx install agent-efficiency
 # pipx install git+https://github.com/Jeager070/agent-efficiency-skills.git
 
 # Auto-detects Claude Code, Cursor, Codex, Gemini, OpenCode, Windsurf & Copilot:
-ae init                         # Skills (--profile ide) + ae CLI + 6-line rules + repo index
+ae init                         # Skills (--profile ide) + ae CLI + rules + repo index
+ae init --enforce               # Recommended v2.0: MCP (core) + ae_gate.py PreToolUse + hard rules
 ae init --hooks                 # + Non-destructive hooks (PreToolUse in safe hint-only mode)
 ae init --hooks --auto-wrap     # + Explicit opt-in: auto-wrap simple pipe-free test/build cmds
-ae init --mcp                   # + Standalone lean MCP server (--profile core: 7 tools, ~622 tok)
+ae init --mcp                   # + Built-in lean MCP (`ae mcp --profile core`: 8 tools, <850 tok)
 ```
 
 ### Option B — From a Local Clone (No `pipx`/`uvx` Needed)
