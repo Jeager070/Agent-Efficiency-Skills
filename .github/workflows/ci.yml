@@ -3,11 +3,23 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -18,10 +30,6 @@ jobs:
             python-version: "3.11"
           - os: ubuntu-latest
             python-version: "3.13"
-          - os: macos-latest
-            python-version: "3.12"
-          - os: windows-latest
-            python-version: "3.12"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -41,3 +49,31 @@ jobs:
         run: |
           python benchmarks/benchmark_efficiency.py
           python benchmarks/benchmark_efficiency.py --repo . --format md
+
+  verify-cross-platform:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.12"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Check shared core sync across skills
+        run: python scripts/sync_shared.py --check
+      - name: Run unit, security, concurrency, hook & MCP tests
+        run: python -m unittest discover -s tests -v
+      - name: Validate skill pack compliance
+        run: python scripts/validate_skills.py
+      - name: Verify MCP server core and full tool manifests
+        run: |
+          python mcp/server.py --profile core --list-tools
+          python mcp/server.py --profile full --list-tools
